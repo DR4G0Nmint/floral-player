@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Floral</string>
+    <string name="playback_channel_name">Playback</string>
+    <string name="stop_playback">Stop playback</string>
+</resources>

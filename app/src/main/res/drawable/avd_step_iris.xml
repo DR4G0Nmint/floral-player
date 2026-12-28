@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_splash_step_iris">
+    <target
+        android:animation="@animator/iris_spin"
+        android:name="iris_spin" />
+    <target
+        android:animation="@animator/iris_pulse"
+        android:name="petal_pulse_0" />
+    <target
+        android:animation="@animator/iris_pulse"
+        android:name="petal_pulse_1" />
+    <target
+        android:animation="@animator/iris_pulse"
+        android:name="petal_pulse_2" />
+    <target
+        android:animation="@animator/iris_pulse"
+        android:name="petal_pulse_3" />
+    <target
+        android:animation="@animator/iris_pulse"
+        android:name="petal_pulse_4" />
+</animated-vector>

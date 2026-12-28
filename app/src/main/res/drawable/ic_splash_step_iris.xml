@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="1000"
+    android:viewportHeight="1000">
+    <group
+        android:name="iris_spin"
+        android:rotation="0"
+        android:scaleX="0.60"
+        android:scaleY="0.60"
+        android:translateX="500"
+        android:translateY="500">
+        <group android:rotation="0">
+            <group android:name="petal_pulse_0">
+                <path
+                    android:fillColor="@color/splash_logo_fg"
+                    android:pathData="M 0,-450 C 43.16,-421.37 76.23,-381.66 96.76,-336.28 C 117.29,-290.90 125.28,-239.85 118.28,-188.53 C 50.76,-151.83 0.10,-90.41 -23.07,-17.14 C -162.44,-132.68 -150.86,-349.93 0,-450 Z" />
+            </group>
+        </group>
+        <group android:rotation="72">
+            <group android:name="petal_pulse_1">
+                <path
+                    android:fillColor="@color/splash_logo_fg"
+                    android:pathData="M 0,-450 C 43.16,-421.37 76.23,-381.66 96.76,-336.28 C 117.29,-290.90 125.28,-239.85 118.28,-188.53 C 50.76,-151.83 0.10,-90.41 -23.07,-17.14 C -162.44,-132.68 -150.86,-349.93 0,-450 Z" />
+            </group>
+        </group>
+        <group android:rotation="144">
+            <group android:name="petal_pulse_2">
+                <path
+                    android:fillColor="@color/splash_logo_fg"
+                    android:pathData="M 0,-450 C 43.16,-421.37 76.23,-381.66 96.76,-336.28 C 117.29,-290.90 125.28,-239.85 118.28,-188.53 C 50.76,-151.83 0.10,-90.41 -23.07,-17.14 C -162.44,-132.68 -150.86,-349.93 0,-450 Z" />
+            </group>
+        </group>
+        <group android:rotation="216">
+            <group android:name="petal_pulse_3">
+                <path
+                    android:fillColor="@color/splash_logo_fg"
+                    android:pathData="M 0,-450 C 43.16,-421.37 76.23,-381.66 96.76,-336.28 C 117.29,-290.90 125.28,-239.85 118.28,-188.53 C 50.76,-151.83 0.10,-90.41 -23.07,-17.14 C -162.44,-132.68 -150.86,-349.93 0,-450 Z" />
+            </group>
+        </group>
+        <group android:rotation="288">
+            <group android:name="petal_pulse_4">
+                <path
+                    android:fillColor="@color/splash_logo_fg"
+                    android:pathData="M 0,-450 C 43.16,-421.37 76.23,-381.66 96.76,-336.28 C 117.29,-290.90 125.28,-239.85 118.28,-188.53 C 50.76,-151.83 0.10,-90.41 -23.07,-17.14 C -162.44,-132.68 -150.86,-349.93 0,-450 Z" />
+            </group>
+        </group>
+    </group>
+</vector>

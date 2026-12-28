@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <defs>
+    <!-- Single petal constructed from 3 exact circular arcs:
+         Outer tip radius:        R = 450
+         Convex petal arc radius: r = 270  (0.60 R)
+         Concave gap arc radius:  r_cut = 297 (0.66 R → uniform 27-unit gap) -->
+    <path id="petal"
+          d="M 0 -450
+             A 270 270 0 0 1 118.28 -188.53
+             A 297 297 0 0 0 -23.07 -17.14
+             A 270 270 0 0 1 0 -450
+             Z" />
+  </defs>
+
+  <!-- Centered by bounding box inside the 1000×1000 canvas -->
+  <g transform="translate(500, 543)" fill="#000000">
+    <use href="#petal" />
+    <use href="#petal" transform="rotate(72)" />
+    <use href="#petal" transform="rotate(144)" />
+    <use href="#petal" transform="rotate(216)" />
+    <use href="#petal" transform="rotate(288)" />
+  </g>
+</svg>
