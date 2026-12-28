@@ -14,6 +14,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.dragon.floral.playback.ForegroundState
 import com.dragon.floral.ui.FloralApp
 import com.dragon.floral.ui.FloralTheme
 
@@ -68,6 +69,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ForegroundState.update(true)
+    }
+
+    override fun onStop() {
+        ForegroundState.update(false)
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

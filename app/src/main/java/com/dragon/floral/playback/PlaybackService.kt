@@ -2,6 +2,8 @@ package com.dragon.floral.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -14,6 +16,12 @@ import com.dragon.floral.playback.ForegroundState
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val foregroundListener: () -> Unit = {
+        mainHandler.post {
+            mediaSession?.let { session -> onUpdateNotification(session, true) }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +54,7 @@ class PlaybackService : MediaSessionService() {
             .setId("floral_session")
             .setSessionActivity(sessionActivity)
             .build()
+        ForegroundState.listener = foregroundListener
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -69,11 +78,14 @@ class PlaybackService : MediaSessionService() {
             return
         }
         // Keep playback running in the background after the app leaves recents.
-        ForegroundState.isForeground = false
+        ForegroundState.update(false)
         mediaSession?.let { onUpdateNotification(it, true) }
     }
 
     override fun onDestroy() {
+        if (ForegroundState.listener === foregroundListener) {
+            ForegroundState.listener = null
+        }
         mediaSession?.run {
             player.release()
             release()

@@ -69,7 +69,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dragon.floral.data.Track
-import com.dragon.floral.playback.ForegroundState
 import kotlinx.coroutines.delay
 
 private class IdleClock {
@@ -175,12 +174,6 @@ fun FloralApp(
         )
     }
 
-    LaunchedEffect(Unit) {
-        ForegroundState.isForeground = true
-    }
-    DisposableEffect(Unit) {
-        onDispose { ForegroundState.isForeground = false }
-    }
     val requestArtwork: (Track) -> Unit = { track ->
         artworkTarget = track
         artworkPicker.launch(arrayOf("image/*"))
