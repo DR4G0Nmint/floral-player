@@ -96,6 +96,19 @@ object TrackPackage {
         return bytes.toString(Charsets.UTF_8)
     }
 
+    /** Writes recognized title/artist/album into meta.json, keeping other pack entries. */
+    fun writeMeta(audio: File, title: String?, artist: String?, album: String?) {
+        update(audio) { entries ->
+            val meta = entries[META_ENTRY]?.let {
+                runCatching { JSONObject(String(it, Charsets.UTF_8)) }.getOrNull()
+            } ?: JSONObject().put("format", "floral-track").put("version", 1)
+            if (!title.isNullOrBlank()) meta.put("title", title.trim())
+            if (!artist.isNullOrBlank()) meta.put("artist", artist.trim())
+            if (!album.isNullOrBlank()) meta.put("album", album.trim())
+            entries[META_ENTRY] = meta.toString(2).toByteArray(Charsets.UTF_8)
+        }
+    }
+
     fun writeLyrics(audio: File, raw: String) {
         update(audio) { entries ->
             entries.remove(LEGACY_LYRICS_ENTRY)

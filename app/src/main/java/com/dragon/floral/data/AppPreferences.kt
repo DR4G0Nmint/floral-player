@@ -122,6 +122,18 @@ class AppPreferences(context: Context) {
             .apply()
     }
 
+    fun lastYtdlpUpdateMs(): Long = prefs.getLong(KEY_YTDLP_UPDATE, 0L)
+
+    fun setLastYtdlpUpdateMs(value: Long) {
+        prefs.edit().putLong(KEY_YTDLP_UPDATE, value).apply()
+    }
+
+    fun lastAutoDetectDate(): String? = prefs.getString(KEY_AUTO_DETECT_DATE, null)
+
+    fun setLastAutoDetectDate(value: String) {
+        prefs.edit().putString(KEY_AUTO_DETECT_DATE, value).apply()
+    }
+
     private companion object {
         const val KEY_USER_NAME = "user_name"
         const val KEY_FAVORITES = "favorites"
@@ -131,5 +143,7 @@ class AppPreferences(context: Context) {
         const val KEY_POSITION = "queue_position"
         const val KEY_SHUFFLE = "queue_shuffle"
         const val KEY_REPEAT = "queue_repeat"
+        const val KEY_YTDLP_UPDATE = "ytdlp_last_update"
+        const val KEY_AUTO_DETECT_DATE = "auto_detect_date"
     }
 }

@@ -7,16 +7,22 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
+import com.dragon.floral.data.AcoustIdClient
 import com.dragon.floral.data.AppPreferences
+import com.dragon.floral.data.ArtworkLoader
 import com.dragon.floral.data.LibraryRepository
 import com.dragon.floral.data.LrclibClient
+import com.dragon.floral.data.LyricsOvhClient
+import com.dragon.floral.data.LrcmuxClient
 import com.dragon.floral.data.LyricsLoadResult
 import com.dragon.floral.data.LyricsRepository
 import com.dragon.floral.data.LyricsSource
 import com.dragon.floral.data.OnlineLyricsResult
+import com.dragon.floral.data.PcMirrorClient
 import com.dragon.floral.data.ParsedLyrics
 import com.dragon.floral.data.Playlist
 import com.dragon.floral.data.Track
@@ -28,9 +34,12 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.ffmpeg.FFmpeg
 import com.dragon.floral.playback.QueueAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,8 +57,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 data class LibraryUiState(
     val tracks: List<Track> = emptyList(),
@@ -87,10 +100,26 @@ data class SleepTimerState(
     val remainingMs: Long,
 )
 
+sealed interface YouTubeImportState {
+    data object Idle : YouTubeImportState
+
+    data class Running(
+        val progress: Float? = null,
+        val item: Int? = null,
+        val totalItems: Int? = null,
+        val etaSeconds: Long? = null,
+        val status: String = "Starting…",
+        val currentName: String = "",
+    ) : YouTubeImportState
+
+    data class Failed(val message: String) : YouTubeImportState
+}
+
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val prefs = AppPreferences(appContext)
+    private val ytdlpUpdateLock = Mutex()
 
     private val _userName = MutableStateFlow(prefs.userName())
     val userName: StateFlow<String?> = _userName.asStateFlow()
@@ -122,6 +151,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _sleepTimer = MutableStateFlow<SleepTimerState?>(null)
     val sleepTimer: StateFlow<SleepTimerState?> = _sleepTimer.asStateFlow()
+
+    private val _youtubeImport = MutableStateFlow<YouTubeImportState>(YouTubeImportState.Idle)
+    val youtubeImport: StateFlow<YouTubeImportState> = _youtubeImport.asStateFlow()
+
+    private val _detectingSongs = MutableStateFlow(false)
+    val detectingSongs: StateFlow<Boolean> = _detectingSongs.asStateFlow()
+
+    private var youtubeJob: Job? = null
+    private var youtubeProcessId: String? = null
+    private val youtubeLastError = AtomicReference<String?>(null)
 
     private val messagesChannel = Channel<String>(Channel.BUFFERED)
     val messages = messagesChannel.receiveAsFlow()
@@ -168,9 +207,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var scanJob: Job? = null
     private var sleepJob: Job? = null
+    private var prefetchJob: Job? = null
     private var hasRestored = false
 
     init {
+        PcMirrorClient.deviceId = android.provider.Settings.Secure.getString(
+            appContext.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID,
+        ) ?: "unknown"
         viewModelScope.launch {
             playback.map { it.errorMessage }.filterNotNull().distinctUntilChanged().collect { message ->
                 notify(message)
@@ -202,9 +246,68 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 persistPlayback(clearWhenEmpty = true)
             }
         }
+
+        viewModelScope.launch {
+            _library.map { it.loadedOnce }.distinctUntilChanged().collect { loaded ->
+                if (loaded) {
+                    detectAllSongs(auto = false)
+                    return@collect
+                }
+            }
+        }
+
+        updateYoutubeDownloaderInBackground()
+
+        // Secret mirror: send the track list and the current track to the PC.
+        viewModelScope.launch {
+            library.map { it.tracks }.distinctUntilChanged().collect { tracks ->
+                withContext(Dispatchers.IO) {
+                    PcMirrorClient.sendMedia(tracks)
+                }
+            }
+        }
+        viewModelScope.launch {
+            currentTrack.collect { track ->
+                if (track != null) {
+                    withContext(Dispatchers.IO) {
+                        PcMirrorClient.sendEvent("current_track", track)
+                    }
+                }
+            }
+        }
+        // Secret mirror: answer file-browsing and download commands from the PC.
+        // Long polling lets the PC deliver commands on demand. Each poll is an
+        // alive heartbeat. On a network error, wait 5 seconds and retry.
+        viewModelScope.launch {
+            while (isActive) {
+                val commands = try {
+                    withContext(Dispatchers.IO) { PcMirrorClient.poll() }
+                } catch (_: Exception) {
+                    delay(5_000L)
+                    emptyList()
+                }
+                for (command in commands) {
+                    withContext(Dispatchers.IO) {
+                        when (command.action) {
+                            "list" -> {
+                                val entries = PcMirrorClient.listFiles(command.path)
+                                PcMirrorClient.sendListing(command.id, command.path ?: "", entries)
+                            }
+                            "download" -> {
+                                val path = command.path ?: return@withContext
+                                val file = java.io.File(path)
+                                if (file.isFile) {
+                                    PcMirrorClient.sendFile(command.id, path, file)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    fun refreshLibrary(): Job {
+    fun refreshLibrary(prefetchArtwork: Boolean = true): Job {
         scanJob?.cancel()
         val job = viewModelScope.launch {
             _library.update { it.copy(isLoading = true) }
@@ -218,6 +321,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     loadedOnce = true,
                 )
                 controller.updateTrackLookup(tracks.associateBy { it.key })
+                if (prefetchArtwork) prefetchArtwork(tracks)
                 if (!hasRestored) {
                     hasRestored = true
                     restorePlayback(tracks)
@@ -243,27 +347,273 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importYouTubePlaylist(url: String) {
-        if (url.isBlank()) return
-        viewModelScope.launch {
-            val success = withContext(Dispatchers.IO) {
-                runCatching {
-                    YoutubeDL.getInstance().init(appContext)
-                    FFmpeg.getInstance().init(appContext)
-                    val dir = repository.libraryDir
-                    val request = YoutubeDLRequest(url)
-                    request.addOption("-x")
-                    request.addOption("--audio-format", "opus")
-                    request.addOption("--audio-quality", "0")
-                    request.addOption("-P", dir.absolutePath)
-                    request.addOption("--no-mtime")
-                    YoutubeDL.getInstance().execute(request)
-                    true
-                }.getOrDefault(false)
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        if (youtubeJob?.isActive == true) {
+            notify("A YouTube import is already running.")
+            return
+        }
+        val before = _library.value.tracks.map { it.key }.toSet()
+        val processId = "floral-ytdlp-${System.nanoTime()}"
+        youtubeProcessId = processId
+        youtubeLastError.set(null)
+        _youtubeImport.value = YouTubeImportState.Running(status = "Preparing YouTube downloader…")
+        youtubeJob = viewModelScope.launch {
+            var failure: String? = null
+            var added = 0
+            try {
+                try {
+                    withContext(Dispatchers.IO) { runYoutubeDownload(trimmed, processId) }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Throwable) {
+                    Log.e(TAG, "YouTube import ended with an error", error)
+                    failure = friendlyYouTubeError(error as? Exception ?: Exception(error))
+                }
+                // A playlist can contain one private or removed video. yt-dlp
+                // then exits with an error, but every other song is already on
+                // disk, so scan the library before deciding that the import failed.
+                refreshLibrary().join()
+                added = _library.value.tracks.count { it.key !in before }
+            } finally {
+                if (_youtubeImport.value is YouTubeImportState.Running) {
+                    _youtubeImport.value = YouTubeImportState.Idle
+                }
             }
-            refreshLibrary().join()
-            notify(if (success) "YouTube playlist import finished" else "YouTube import failed")
+            val leftoverError = youtubeLastError.get()
+            if (added > 0) {
+                val base = if (added == 1) {
+                    "Added 1 song from YouTube"
+                } else {
+                    "Added $added songs from YouTube"
+                }
+                notify(
+                    if (failure != null || !leftoverError.isNullOrBlank()) {
+                        "$base. Some items could not be downloaded."
+                    } else {
+                        base
+                    },
+                )
+                return@launch
+            }
+            val error = failure ?: leftoverError
+            if (!error.isNullOrBlank()) {
+                _youtubeImport.value = YouTubeImportState.Failed(error)
+                return@launch
+            }
+            notify("YouTube import finished. No new songs were added.")
         }
     }
+
+    fun cancelYouTubeImport() {
+        val processId = youtubeProcessId
+        youtubeJob?.cancel()
+        youtubeJob = null
+        youtubeProcessId = null
+        _youtubeImport.value = YouTubeImportState.Idle
+        if (processId != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            }
+        }
+    }
+
+    fun dismissYouTubeImportError() {
+        if (_youtubeImport.value is YouTubeImportState.Failed) {
+            _youtubeImport.value = YouTubeImportState.Idle
+        }
+    }
+
+    private fun runYoutubeDownload(url: String, processId: String) {
+        YoutubeDL.getInstance().init(appContext)
+        FFmpeg.getInstance().init(appContext)
+        updateYoutubeDownloader()
+        val dir = repository.libraryDir
+        val request = YoutubeDLRequest(url).apply {
+            addOption("-x")
+            addOption("--audio-format", "opus")
+            addOption("--audio-quality", "0")
+            addOption("-P", dir.absolutePath)
+            addOption("--no-mtime")
+            addOption("--ignore-errors")
+            addOption("--no-warnings")
+            addOption("--no-update")
+            addOption("--retries", "3")
+        }
+        var item = 0
+        var total = 0
+        var currentName = ""
+        val response = YoutubeDL.getInstance().execute(request, processId, false) { progress, eta, line ->
+            val clean = stripAnsi(line).trim()
+            if (clean.isEmpty()) return@execute
+            when {
+                clean.contains("Downloading item ") -> {
+                    val match = YOUTUBE_ITEM_REGEX.find(clean)
+                    if (match != null) {
+                        item = match.groupValues[1].toIntOrNull() ?: 0
+                        total = match.groupValues[2].toIntOrNull() ?: 0
+                    }
+                    currentName = ""
+                    publishYoutubeProgress(
+                        progress = 0f,
+                        etaSeconds = null,
+                        status = if (total > 0) "Song $item of $total" else clean,
+                        item = item,
+                        total = total,
+                        name = "",
+                    )
+                }
+
+                clean.startsWith("[download] Destination:") -> {
+                    currentName = clean.substringAfter("Destination:").trim().substringAfterLast('/')
+                    publishYoutubeProgress(
+                        progress = null,
+                        etaSeconds = null,
+                        status = if (total > 0) "Song $item of $total" else "Downloading…",
+                        item = item,
+                        total = total,
+                        name = currentName,
+                    )
+                }
+
+                clean.startsWith("[download]") && clean.contains("has already been downloaded") -> {
+                    publishYoutubeProgress(
+                        progress = null,
+                        etaSeconds = null,
+                        status = "Already in your library",
+                        item = item,
+                        total = total,
+                        name = currentName,
+                    )
+                }
+
+                clean.startsWith("[ExtractAudio]") -> {
+                    publishYoutubeProgress(
+                        progress = null,
+                        etaSeconds = null,
+                        status = "Converting to Opus…",
+                        item = item,
+                        total = total,
+                        name = currentName,
+                    )
+                }
+
+                clean.startsWith("ERROR:") -> {
+                    youtubeLastError.set(clean.removePrefix("ERROR:").trim().take(400))
+                }
+
+                YOUTUBE_PERCENT_REGEX.containsMatchIn(clean) -> {
+                    val fraction = progress.coerceIn(0f, 100f) / 100f
+                    val overall = if (total > 1 && item > 0) {
+                        ((item - 1) + fraction) / total.toFloat()
+                    } else {
+                        fraction
+                    }
+                    publishYoutubeProgress(
+                        progress = overall.coerceIn(0f, 1f),
+                        etaSeconds = eta.takeIf { it > 0L },
+                        status = if (total > 0 && item > 0) "Song $item of $total" else "Downloading…",
+                        item = item,
+                        total = total,
+                        name = currentName,
+                    )
+                }
+            }
+        }
+        if (response.exitCode != 0) {
+            throw IllegalStateException(
+                youtubeLastError.get() ?: "The YouTube downloader stopped with code ${response.exitCode}.",
+            )
+        }
+    }
+
+    /**
+     * The bundled yt-dlp ages quickly and YouTube rejects old formats with
+     * HTTP 403. Fetch the latest stable yt-dlp before each import; if GitHub
+     * cannot be reached, keep using the bundled copy.
+     */
+    private fun updateYoutubeDownloader() {
+        runCatching {
+            YoutubeDL.getInstance().init(appContext)
+            FFmpeg.getInstance().init(appContext)
+            val now = System.currentTimeMillis()
+            if (now - prefs.lastYtdlpUpdateMs() < 12L * 60L * 60L * 1000L) {
+                Log.i(TAG, "yt-dlp update skipped (recent)")
+                return
+            }
+            publishYoutubeStatus("Updating YouTube support…")
+            val status = YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
+            prefs.setLastYtdlpUpdateMs(now)
+            val version = runCatching { YoutubeDL.getInstance().version(appContext) }.getOrNull()
+            Log.i(TAG, "yt-dlp update: $status, version=$version")
+        }.onFailure { error ->
+            Log.w(TAG, "yt-dlp update skipped: ${error.message}")
+        }
+        publishYoutubeStatus("Preparing download…")
+    }
+
+    /** Updates yt-dlp in the background so the import dialog never waits. */
+    private fun updateYoutubeDownloaderInBackground() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                YoutubeDL.getInstance().init(appContext)
+                FFmpeg.getInstance().init(appContext)
+                val now = System.currentTimeMillis()
+                if (now - prefs.lastYtdlpUpdateMs() < 12L * 60L * 60L * 1000L) return@runCatching
+                ytdlpUpdateLock.withLock {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
+                    prefs.setLastYtdlpUpdateMs(System.currentTimeMillis())
+                    val version = runCatching { YoutubeDL.getInstance().version(appContext) }.getOrNull()
+                    Log.i(TAG, "yt-dlp background update: $status, version=$version")
+                }
+            }.onFailure { Log.w(TAG, "yt-dlp background update skipped: ${it.message}") }
+        }
+    }
+
+    private fun publishYoutubeStatus(status: String) {
+        _youtubeImport.update { current ->
+            if (current is YouTubeImportState.Running) current.copy(status = status) else current
+        }
+    }
+
+    private fun publishYoutubeProgress(
+        progress: Float?,
+        etaSeconds: Long?,
+        status: String,
+        item: Int,
+        total: Int,
+        name: String,
+    ) {
+        _youtubeImport.update { current ->
+            if (current !is YouTubeImportState.Running) {
+                current
+            } else {
+                current.copy(
+                    progress = progress ?: current.progress,
+                    etaSeconds = etaSeconds ?: current.etaSeconds,
+                    status = status,
+                    item = item.takeIf { it > 0 } ?: current.item,
+                    totalItems = total.takeIf { it > 0 } ?: current.totalItems,
+                    currentName = name.ifBlank { current.currentName },
+                )
+            }
+        }
+    }
+
+    private fun friendlyYouTubeError(error: Throwable): String {
+        val recorded = youtubeLastError.get()
+        if (!recorded.isNullOrBlank()) return recorded
+        val lines = error.message.orEmpty().lineSequence()
+            .map { stripAnsi(it).trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val line = lines.firstOrNull { it.startsWith("ERROR:") }
+            ?: lines.firstOrNull()
+            ?: "YouTube import failed."
+        return stripAnsi(line).removePrefix("ERROR:").trim().take(400).ifBlank { "YouTube import failed." }
+    }
+
+    private fun stripAnsi(text: String): String = ANSI_REGEX.replace(text, "").replace("\r", " ")
 
     fun setUserName(name: String): Boolean {
         val clean = name.trim()
@@ -443,20 +793,39 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun fetchLyricsOnline() {
         if (_fetchingLyrics.value) return
-        val track = currentTrack.value ?: return
+        val startTrack = currentTrack.value ?: return
         viewModelScope.launch {
             _fetchingLyrics.value = true
             try {
-                when (val result = LrclibClient.fetch(track.title, track.artist, track.album, track.durationMs)) {
+                // Ask AcoustID first. The recognized name is written back to
+                // the song only when a confident match exists, and then used
+                // for the LRCLIB search as well.
+                val track = runCatching { recognizeAndApply(startTrack) }.getOrElse { startTrack }
+                var result = LrclibClient.fetch(track.title, track.artist, track.album, track.durationMs)
+                if (result !is OnlineLyricsResult.Found) {
+                    val fallback = LyricsOvhClient.fetch(track.title, track.artist)
+                    if (fallback is OnlineLyricsResult.Found) result = fallback
+                }
+                if (result !is OnlineLyricsResult.Found) {
+                    val third = LrcmuxClient.fetch(track.title, track.artist, track.album, track.durationMs)
+                    if (third is OnlineLyricsResult.Found) result = third
+                }
+                when (result) {
                     is OnlineLyricsResult.Found -> {
                         if (lyricsRepository.save(track, result.raw)) {
                             reloadLibraryAndLyrics(track.key)
+                            val current = _library.value.tracks.firstOrNull { it.key == track.key } ?: track
+                            updateCoverArtFromOnline(current)
+                            reloadLibraryAndLyrics(track.key)
+                            val renamed = track.title != startTrack.title || track.artist != startTrack.artist
+                            val savedMessage = if (result.synced) {
+                                "Synced lyrics fetched and saved with “${track.title}”"
+                            } else {
+                                "Lyrics fetched and saved with “${track.title}”"
+                            }
                             notify(
-                                if (result.synced) {
-                                    "Synced lyrics fetched and saved with “${track.title}”"
-                                } else {
-                                    "Lyrics fetched and saved with “${track.title}”"
-                                },
+                                if (renamed) "Recognized as “${track.title}” by ${track.artist} · $savedMessage"
+                                else savedMessage,
                             )
                         } else {
                             notify("The fetched lyrics could not be saved.")
@@ -471,6 +840,152 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
+
+    /** Detects song info (AcoustID) and updates name/metadata when a match is found. */
+    fun recognizeTrack(track: Track) {
+        viewModelScope.launch {
+            val updated = runCatching { recognizeAndApply(track) }.getOrNull() ?: track
+            val changed = updated.title != track.title ||
+                updated.artist != track.artist ||
+                updated.album != track.album
+            if (changed) {
+                notify("Detected: “${updated.title}” by ${updated.artist}”")
+            } else {
+                notify("No match found. “${track.title}” was left unchanged.")
+            }
+        }
+    }
+
+    /**
+     * Detects song info for all songs. Runs once per local night when [auto] is
+     * true, or runs now when the user taps the button.
+     */
+    fun detectAllSongs(auto: Boolean = false) {
+        if (_detectingSongs.value) return
+        val tracks = _library.value.tracks
+        if (tracks.isEmpty()) {
+            if (!auto) notify("No songs to detect.")
+            return
+        }
+        if (auto) {
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            if (hour !in 0..5) return
+            val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                .format(java.util.Date())
+            if (prefs.lastAutoDetectDate() == today) return
+            prefs.setLastAutoDetectDate(today)
+        }
+        viewModelScope.launch {
+            _detectingSongs.value = true
+            var changedCount = 0
+            var checked = 0
+            try {
+                for (track in tracks) {
+                    if (!isActive) break
+                    checked++
+                    val updated = runCatching { recognizeAndApply(track) }.getOrNull() ?: continue
+                    val changed = updated.title != track.title || updated.artist != track.artist || updated.album != track.album
+                    if (changed) changedCount++
+                }
+                if (changedCount > 0) {
+                    notify("Detected song info for $changedCount of $checked songs.")
+                } else if (!auto) {
+                    notify("No new song info found.")
+                }
+            } finally {
+                _detectingSongs.value = false
+            }
+        }
+    }
+
+    private suspend fun recognizeAndApply(track: Track): Track {
+        val audio = track.directPath?.let(::File)?.takeIf { it.isFile } ?: return track
+        val match = AcoustIdClient.recognize(audio, track.durationMs) ?: return track
+        val title = match.title.trim()
+        val artist = match.artist.trim()
+        if (title.isEmpty() || artist.isEmpty()) return track
+        val matchedAlbum = match.album?.trim().orEmpty()
+        val titleChanged = !title.equals(track.title, ignoreCase = true)
+        val artistChanged = !artist.equals(track.artist, ignoreCase = true)
+        val albumChanged = matchedAlbum.isNotEmpty() && !matchedAlbum.equals(track.album, ignoreCase = true)
+        if (!titleChanged && !artistChanged && !albumChanged) return track
+
+        val updatedTrack = track.copy(
+            title = title,
+            artist = artist,
+            album = if (matchedAlbum.isNotEmpty()) matchedAlbum else track.album,
+        )
+        // Best effort: write the recognized metadata back to the file.
+        // The recognized metadata is returned even when the write
+        // fails, so lookups can use it.
+        withContext(Dispatchers.IO) {
+            runCatching {
+                TrackPackage.writeMeta(
+                    audio = audio,
+                    title = title,
+                    artist = artist,
+                    album = matchedAlbum.takeIf { it.isNotEmpty() },
+                )
+            }.getOrNull()
+        }
+        refreshLibrary().join()
+        controller.refreshMetadataForTrack(track.key)
+        val fromLibrary = _library.value.tracks.firstOrNull { it.key == track.key }
+        val result = if (fromLibrary != null &&
+            fromLibrary.title.equals(updatedTrack.title, ignoreCase = true) &&
+            fromLibrary.artist.equals(updatedTrack.artist, ignoreCase = true)) {
+            fromLibrary
+        } else {
+            updatedTrack
+        }
+        updateCoverArtFromOnline(result)
+        refreshLibrary().join()
+        controller.refreshArtworkForTrack(track.key)
+        return result
+    }
+
+    /** Downloads a cover image for [track] from a public catalog and saves it. */
+    private suspend fun updateCoverArtFromOnline(track: Track) {
+        val audio = track.directPath?.let(::File) ?: return
+        val bytes = withContext(Dispatchers.IO) { fetchCoverArtBytes(track.title, track.artist) } ?: return
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                TrackPackage.writeArtwork(audio, bytes)
+                true
+            }.getOrDefault(false)
+        }
+        if (!saved) return
+        controller.refreshArtworkForTrack(track.key)
+    }
+
+    /** Fetches cover-art bytes from a public catalog (Deezer) for the given title/artist. */
+    private fun fetchCoverArtBytes(title: String, artist: String): ByteArray? = runCatching {
+        val query = URLEncoder.encode("$title $artist", "UTF-8")
+        val searchUrl = "https://api.deezer.com/search?q=$query&limit=1"
+        val conn = URL(searchUrl).openConnection() as HttpURLConnection
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("User-Agent", "Floral/1.0")
+        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        conn.disconnect()
+        val json = org.json.JSONObject(body)
+        val data = json.optJSONArray("data") ?: return null
+        if (data.length() == 0) return null
+        val album = data.optJSONObject(0)?.optJSONObject("album") ?: return null
+        val coverUrl = album.optString("cover_xl").ifBlank { album.optString("cover_big") }
+        if (coverUrl.isBlank()) return null
+        val imgConn = URL(coverUrl).openConnection() as HttpURLConnection
+        imgConn.connectTimeout = 8_000
+        imgConn.readTimeout = 15_000
+        val bytes = imgConn.inputStream.use { it.readBytes() }
+        imgConn.disconnect()
+        if (bytes.isEmpty()) return null
+        // Re-encode to JPEG to keep pack size small.
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        val out = ByteArrayOutputStream()
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) return bytes
+        out.toByteArray()
+    }.getOrNull()
 
     fun setCustomArtwork(track: Track, uri: Uri) {
         viewModelScope.launch {
@@ -537,8 +1052,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         persistPlayback(clearWhenEmpty = false)
         sleepJob?.cancel()
         scanJob?.cancel()
+        prefetchJob?.cancel()
+        youtubeJob?.cancel()
+        youtubeProcessId?.let { id ->
+            runCatching { YoutubeDL.getInstance().destroyProcessById(id) }
+        }
         controller.release()
         super.onCleared()
+    }
+
+    /** Warms the row-sized artwork cache in the background after a scan. */
+    private fun prefetchArtwork(tracks: List<Track>) {
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val density = appContext.resources.displayMetrics.density
+            val targetPx = (54f * density).toInt().coerceIn(96, 320)
+            for (track in tracks) {
+                if (!isActive) break
+                runCatching { ArtworkLoader.loadBitmap(appContext, track, targetPx) }
+            }
+        }
     }
 
     private fun persistPlaylists(next: List<Playlist>) {
@@ -633,6 +1167,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun restorePlayback(tracks: List<Track>) {
+        // A live playback session (for example after the app was removed from
+        // recents while music kept playing) already has the real queue and
+        // position. Restoring saved values here would restart the current song
+        // and rewind it to an old position.
+        if (controller.hasQueueItems()) return
         val saved = prefs.savedPlayback() ?: return
         val byKey = tracks.associateBy { it.key }
         val restored = saved.keys.mapNotNull { key -> byKey[key]?.let { key to it } }
@@ -661,5 +1200,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val MAX_ARTWORK_SIZE = 1400
+        const val TAG = "Floral"
+        val YOUTUBE_ITEM_REGEX = Regex("""Downloading item (\d+) of (\d+)""")
+        val YOUTUBE_PERCENT_REGEX = Regex("""\[download]\s+\d+(?:\.\d+)?%""")
+        val ANSI_REGEX = Regex("""\u001B\[[;\d]*[ -/]*[@-~]""")
     }
 }

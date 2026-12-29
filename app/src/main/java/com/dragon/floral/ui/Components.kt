@@ -107,6 +107,7 @@ fun TrackArtwork(
     size: Dp,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = size * 0.16f,
+    colorFilter: ColorFilter? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -124,6 +125,8 @@ fun TrackArtwork(
     }
 
     LaunchedEffect(track?.key, track?.artworkStamp, artworkBytes, targetPx) {
+        // Prefetched row artwork is already in memory; skip the extra IO.
+        if (bitmap != null && artworkBytes == null) return@LaunchedEffect
         bitmap = when {
             artworkBytes != null -> withContext(Dispatchers.IO) {
                 runCatching { BitmapFactory.decodeByteArray(artworkBytes, 0, artworkBytes.size) }.getOrNull()
@@ -147,6 +150,7 @@ fun TrackArtwork(
                 bitmap = image.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

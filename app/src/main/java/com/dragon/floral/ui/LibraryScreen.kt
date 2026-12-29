@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -103,6 +104,7 @@ import com.dragon.floral.data.Playlist
 import com.dragon.floral.data.Track
 import com.dragon.floral.data.formatDuration
 import com.dragon.floral.data.formatLibraryDuration
+import kotlin.math.roundToInt
 
 private fun songSummary(tracks: List<Track>): String {
     val songLabel = if (tracks.size == 1) "1 song" else "${tracks.size} songs"
@@ -132,13 +134,18 @@ fun LibraryScreen(
     userName: String?,
     bottomPadding: Dp,
     onRescan: () -> Unit,
+    onDetectAllSongs: () -> Unit,
+    detectingSongs: Boolean,
     onImportMusic: () -> Unit,
     onImportYouTubePlaylist: (String) -> Unit,
+    youtubeImport: YouTubeImportState,
+    onOpenYouTubeProgress: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onSetArtwork: (Track) -> Unit,
+    onRecognize: (Track) -> Unit,
     onCreatePlaylist: (String) -> Boolean,
     onCreatePlaylistWithTrack: (String, Track) -> Boolean,
     onRenamePlaylist: (String, String) -> Boolean,
@@ -250,6 +257,7 @@ fun LibraryScreen(
                         LibraryHeader(
                             library = library,
                             userName = userName,
+                            isPlaying = isPlaying,
                             onOpenSearch = {
                                 filterName = LibraryFilter.ALL.name
                                 query = ""
@@ -257,7 +265,11 @@ fun LibraryScreen(
                             },
                             onImportMusic = onImportMusic,
                             onOpenYouTubeImport = { youtubeImportOpen = true },
+                            youtubeImportRunning = youtubeImport is YouTubeImportState.Running,
+                            onOpenYouTubeProgress = onOpenYouTubeProgress,
                             onRescan = onRescan,
+                            onDetectAllSongs = onDetectAllSongs,
+                            detectingSongs = detectingSongs,
                         )
                     }
                 }
@@ -317,6 +329,7 @@ fun LibraryScreen(
                             onAddToQueue = { onAddToQueue(track) },
                             onAddToPlaylist = { addToPlaylistTrack = track },
                             onSetArtwork = { onSetArtwork(track) },
+                            onRecognize = { onRecognize(track) },
                             onToggleFavorite = { onToggleFavorite(track.key) },
                             onRemoveFromPlaylist = { onRemoveFromPlaylist(openPlaylist.id, track.key) },
                         )
@@ -413,6 +426,7 @@ fun LibraryScreen(
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { addToPlaylistTrack = track },
                         onSetArtwork = { onSetArtwork(track) },
+                        onRecognize = { onRecognize(track) },
                         onToggleFavorite = { onToggleFavorite(track.key) },
                     )
                 }
@@ -427,20 +441,30 @@ fun LibraryScreen(
         var urlInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { youtubeImportOpen = false },
-            title = { Text("Import YouTube playlist") },
+            title = { Text("Import from YouTube") },
             text = {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    placeholder = { Text("Playlist URL") },
-                )
+                Column {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        singleLine = true,
+                        placeholder = { Text("Playlist or video link") },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Floral saves the audio as Opus files in your library. You can close the progress dialog and keep using the app; a small notice at the top shows the import until it finishes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = floralColors.textSecondary,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
+                    enabled = urlInput.isNotBlank(),
                     onClick = {
                         onImportYouTubePlaylist(urlInput)
                         youtubeImportOpen = false
+                        onOpenYouTubeProgress()
                     },
                 ) { Text("Import") }
             },
@@ -496,16 +520,188 @@ fun LibraryScreen(
 }
 
 @Composable
+internal fun YouTubeImportProgressDialog(
+    state: YouTubeImportState.Running,
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val palette = floralColors
+    val progress = state.progress
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Importing YouTube playlist") },
+        text = {
+            Column {
+                Text(
+                    text = state.status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary,
+                )
+                if (state.currentName.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = state.currentName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = palette.accent,
+                        trackColor = palette.accent.copy(alpha = 0.14f),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${(progress * 100).roundToInt().coerceIn(0, 100)}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                        )
+                        state.etaSeconds?.let { eta ->
+                            Text(
+                                text = "About ${formatDuration(eta * 1000L)} left",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = palette.accent,
+                        trackColor = palette.accent.copy(alpha = 0.14f),
+                    )
+                }
+                val item = state.item
+                val total = state.totalItems
+                if (item != null && total != null && total > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Song $item of $total",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Keep Floral open until the import finishes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textTertiary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+internal fun YouTubeImportErrorDialog(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("YouTube import failed") },
+        text = {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = floralColors.textPrimary,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("OK") }
+        },
+    )
+}
+
+/** Small in-app notice shown while a YouTube import runs in the background. */
+@Composable
+internal fun YouTubeImportNotice(
+    state: YouTubeImportState.Running,
+    onClick: () -> Unit,
+) {
+    val palette = floralColors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        contentColor = palette.textPrimary,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StepIrisSpinner(size = 16.dp, color = palette.accent)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "YouTube import · ${state.status}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (state.progress != null) {
+                        "${(state.progress * 100).roundToInt().coerceIn(0, 100)}%"
+                    } else {
+                        "View"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                )
+            }
+            val progress = state.progress
+            if (progress != null) {
+                Spacer(Modifier.height(7.dp))
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = palette.accent,
+                    trackColor = palette.accent.copy(alpha = 0.14f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LibraryHeader(
     library: LibraryUiState,
     userName: String?,
+    isPlaying: Boolean,
+    youtubeImportRunning: Boolean,
     onOpenSearch: () -> Unit,
     onImportMusic: () -> Unit,
     onOpenYouTubeImport: () -> Unit,
+    onOpenYouTubeProgress: () -> Unit,
     onRescan: () -> Unit,
+    onDetectAllSongs: () -> Unit,
+    detectingSongs: Boolean,
 ) {
     val palette = floralColors
     var menuOpen by remember { mutableStateOf(false) }
+    var plusMenuOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.padding(horizontal = 8.dp)) {
         Row(
@@ -514,21 +710,18 @@ private fun LibraryHeader(
                 .padding(top = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val logoRotation = rememberInfiniteTransition(label = "logoSpin").animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 12000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "logoRotation",
-            )
-            FloralMark(
-                modifier = Modifier
-                    .size(18.dp)
-                    .graphicsLayer { rotationZ = logoRotation.value },
-                tint = palette.accent,
-            )
+            if (isPlaying) {
+                LivingFlower(
+                    size = 30.dp,
+                    tint = palette.accent,
+                    mood = FlowerMood.Playing,
+                )
+            } else {
+                FloralMark(
+                    modifier = Modifier.size(30.dp),
+                    tint = palette.accent,
+                )
+            }
             Spacer(Modifier.width(9.dp))
             Text(
                 text = "FLORAL LIBRARY",
@@ -536,14 +729,51 @@ private fun LibraryHeader(
                 color = palette.accent,
                 modifier = Modifier.weight(1f),
             )
-            FloralIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = "Import music",
-                onClick = onImportMusic,
-                tint = palette.textPrimary,
-                size = 44.dp,
-                iconSize = 23.dp,
-            )
+            Box {
+                FloralIconButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Import music",
+                    onClick = { plusMenuOpen = true },
+                    tint = palette.textPrimary,
+                    size = 44.dp,
+                    iconSize = 23.dp,
+                )
+                DropdownMenu(
+                    expanded = plusMenuOpen,
+                    onDismissRequest = { plusMenuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Import music") },
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        onClick = {
+                            plusMenuOpen = false
+                            onImportMusic()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (youtubeImportRunning) {
+                                    "YouTube import in progress…"
+                                } else {
+                                    "Import YouTube playlist"
+                                },
+                            )
+                        },
+                        leadingIcon = {
+                            if (youtubeImportRunning) {
+                                StepIrisSpinner(size = 18.dp, color = floralColors.accent)
+                            } else {
+                                Icon(Icons.Rounded.Add, contentDescription = null)
+                            }
+                        },
+                        onClick = {
+                            plusMenuOpen = false
+                            if (youtubeImportRunning) onOpenYouTubeProgress() else onOpenYouTubeImport()
+                        },
+                    )
+                }
+            }
             FloralIconButton(
                 icon = Icons.Rounded.Search,
                 contentDescription = "Search library",
@@ -566,27 +796,22 @@ private fun LibraryHeader(
                     onDismissRequest = { menuOpen = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Import music") },
-                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onImportMusic()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Import YouTube playlist") },
-                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onOpenYouTubeImport()
-                        },
-                    )
-                    DropdownMenuItem(
                         text = { Text("Rescan library") },
                         leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                         onClick = {
                             menuOpen = false
                             onRescan()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (detectingSongs) "Detecting songs…" else "Detect all songs") },
+                        leadingIcon = {
+                            if (detectingSongs) StepIrisSpinner(size = 18.dp, color = floralColors.accent)
+                            else Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                        },
+                        onClick = {
+                            menuOpen = false
+                            if (!detectingSongs) onDetectAllSongs()
                         },
                     )
                 }
@@ -881,6 +1106,7 @@ private fun PlaylistDetailHeader(
 ) {
     val palette = floralColors
     var menuOpen by remember { mutableStateOf(false) }
+    var plusMenuOpen by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.padding(horizontal = 8.dp)) {
         Row(
@@ -986,11 +1212,13 @@ private fun TrackRow(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onSetArtwork: () -> Unit,
+    onRecognize: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val palette = floralColors
     var menuOpen by remember { mutableStateOf(false) }
+    var plusMenuOpen by remember { mutableStateOf(false) }
     val rowColor by animateColorAsState(
         targetValue = if (isCurrent) palette.accentSoft.copy(alpha = 0.55f) else Color.Transparent,
         animationSpec = tween(260),
@@ -1129,6 +1357,14 @@ private fun TrackRow(
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text("Detect song info") },
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onRecognize()
+                    },
+                )
+                DropdownMenuItem(
                     text = { Text(if (isFavorite) "Remove from favorites" else "Add to favorites") },
                     leadingIcon = {
                         Icon(
@@ -1168,7 +1404,7 @@ private fun EmptyLibraryState(
             contentAlignment = Alignment.Center,
         ) {
             FloralMark(
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(52.dp),
                 tint = palette.accent,
             )
         }

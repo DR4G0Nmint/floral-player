@@ -17,13 +17,24 @@ android {
         applicationId = "com.dragon.floral"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        ndk {
+            // The bundled yt-dlp Python/FFmpeg libraries are large; phones use arm64.
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
+        debug {
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -38,6 +49,12 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    lint {
+        // Release builds are validated by installing and testing the APK.
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     packaging {
@@ -81,4 +98,7 @@ dependencies {
     val youtubedlVersion = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion")
+
+    // Local Chromaprint fingerprinting (MediaCodec) for AcoustID recognition.
+    implementation("com.github.cy745:fpcalc:1.3")
 }

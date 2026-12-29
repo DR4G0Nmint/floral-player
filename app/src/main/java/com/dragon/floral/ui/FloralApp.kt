@@ -3,9 +3,11 @@ package com.dragon.floral.ui
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.app.NotificationManager
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -26,6 +28,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,12 +107,15 @@ fun FloralApp(
     val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
     val fetchingLyrics by viewModel.fetchingLyrics.collectAsStateWithLifecycle()
     val sleepTimer by viewModel.sleepTimer.collectAsStateWithLifecycle()
+    val youtubeImport by viewModel.youtubeImport.collectAsStateWithLifecycle()
+    val detectingSongs by viewModel.detectingSongs.collectAsStateWithLifecycle()
 
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     var showNameDialog by rememberSaveable { mutableStateOf(userName == null) }
     var idle by rememberSaveable { mutableStateOf(false) }
     var artworkTarget by remember { mutableStateOf<Track?>(null) }
     var showSplash by remember { mutableStateOf(!isAppInitialized) }
+    var youtubeDialogOpen by rememberSaveable { mutableStateOf(false) }
     val contentScale = remember { mutableStateOf(1f) }
     val idleClock = remember { IdleClock() }
     val imeVisible = WindowInsets.isImeVisible
@@ -127,9 +135,51 @@ fun FloralApp(
         }
     }
 
+    val requestAllFilesAccess: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            )
+            runCatching { context.startActivity(appIntent) }
+                .onFailure {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }
+                }
+        }
+    }
+
+    val requestFullScreenIntent: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!nm.canUseFullScreenIntent()) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Allow \"Full screen alerts\" for Floral so the always-on player can open when the screen turns off.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            Uri.parse("package:${context.packageName}"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    val requestMissingPermissions: () -> Unit = {
+        requestBatteryOptimization()
+        requestAllFilesAccess()
+        requestFullScreenIntent()
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { _ -> requestBatteryOptimization() }
+    ) { _ -> requestMissingPermissions() }
 
     LaunchedEffect(Unit) {
         val needed = buildList {
@@ -146,7 +196,7 @@ fun FloralApp(
         if (missing.isNotEmpty()) {
             permissionLauncher.launch(missing.toTypedArray())
         } else {
-            requestBatteryOptimization()
+            requestMissingPermissions()
         }
     }
 
@@ -180,8 +230,13 @@ fun FloralApp(
     }
 
     LaunchedEffect(Unit) {
-        onAppInitialized()
         viewModel.refreshLibrary()
+    }
+
+    // The splash stays until the first library scan has finished, so the app
+    // never reveals an empty or half-built screen.
+    LaunchedEffect(library.loadedOnce) {
+        if (library.loadedOnce) onAppInitialized()
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -204,6 +259,15 @@ fun FloralApp(
                 duration = SnackbarDuration.Short,
             )
         }
+    }
+
+    val youtubeImportActive = youtubeImport is YouTubeImportState.Running ||
+        youtubeImport is YouTubeImportState.Failed
+    LaunchedEffect(youtubeImportActive) {
+        youtubeDialogOpen = youtubeImportActive
+    }
+    LaunchedEffect(youtubeImport is YouTubeImportState.Failed) {
+        if (youtubeImport is YouTubeImportState.Failed) youtubeDialogOpen = true
     }
 
     LaunchedEffect(currentTrack?.key) {
@@ -249,16 +313,20 @@ fun FloralApp(
         animationSpec = tween(durationMillis = 640, easing = FastOutSlowInEasing),
         label = "idleChromeScale",
     )
+    // Only use the full-screen graphics layer while the idle transition is
+    // actually running. At rest (and in AMOLED idle) the layer is removed, so
+    // scrolling and lists draw straight to the window with lower cost.
+    val chromeLayerActive by remember {
+        derivedStateOf { chromeAlpha > 0.002f || chromeScale < 0.999f }
+    }
+    // Scaling the whole app content every frame during the splash makes the
+    // UI feel laggy on slower phones. Keep the content still instead.
+    val contentScaleModifier = Modifier
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
-            .graphicsLayer {
-                scaleX = contentScale.value
-                scaleY = contentScale.value
-                transformOrigin = TransformOrigin.Center
-            }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -271,12 +339,20 @@ fun FloralApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = chromeAlpha
-                    scaleX = chromeScale
-                    scaleY = chromeScale
-                    transformOrigin = TransformOrigin.Center
-                },
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .then(contentScaleModifier)
+                .then(
+                    if (chromeLayerActive) {
+                        Modifier.graphicsLayer {
+                            alpha = chromeAlpha
+                            scaleX = chromeScale
+                            scaleY = chromeScale
+                            transformOrigin = TransformOrigin.Center
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -306,13 +382,18 @@ fun FloralApp(
                     userName = userName,
                     bottomPadding = libraryBottomPadding,
                     onRescan = { viewModel.refreshLibrary() },
+                    onDetectAllSongs = { viewModel.detectAllSongs() },
+                    detectingSongs = detectingSongs,
                     onImportMusic = launchMusicImport,
                     onImportYouTubePlaylist = viewModel::importYouTubePlaylist,
+                    youtubeImport = youtubeImport,
+                    onOpenYouTubeProgress = { youtubeDialogOpen = true },
                     onPlay = viewModel::playTracks,
                     onPlayNext = viewModel::playNext,
                     onAddToQueue = viewModel::addToQueue,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onSetArtwork = requestArtwork,
+                    onRecognize = viewModel::recognizeTrack,
                     onCreatePlaylist = viewModel::createPlaylist,
                     onCreatePlaylistWithTrack = viewModel::createPlaylistWithTrack,
                     onRenamePlaylist = viewModel::renamePlaylist,
@@ -357,6 +438,24 @@ fun FloralApp(
                 )
             }
 
+            AnimatedVisibility(
+                visible = youtubeImport is YouTubeImportState.Running && !youtubeDialogOpen,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 6.dp, start = 16.dp, end = 16.dp),
+                enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { -it },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
+            ) {
+                val runningImport = youtubeImport as? YouTubeImportState.Running
+                if (runningImport != null) {
+                    YouTubeImportNotice(
+                        state = runningImport,
+                        onClick = { youtubeDialogOpen = true },
+                    )
+                }
+            }
+
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
@@ -398,6 +497,7 @@ fun FloralApp(
             AmbientHost(
                 viewModel = viewModel,
                 track = currentTrack,
+                lyrics = lyrics,
                 onExit = {
                     idle = false
                     idleClock.mark()
@@ -411,6 +511,29 @@ fun FloralApp(
                 onExitFinished = { showSplash = false },
                 contentScaleState = contentScale,
             )
+        }
+
+        if (youtubeDialogOpen) {
+            when (val importState = youtubeImport) {
+                is YouTubeImportState.Running -> YouTubeImportProgressDialog(
+                    state = importState,
+                    onDismiss = { youtubeDialogOpen = false },
+                    onCancel = {
+                        youtubeDialogOpen = false
+                        viewModel.cancelYouTubeImport()
+                    },
+                )
+
+                is YouTubeImportState.Failed -> YouTubeImportErrorDialog(
+                    message = importState.message,
+                    onDismiss = {
+                        youtubeDialogOpen = false
+                        viewModel.dismissYouTubeImportError()
+                    },
+                )
+
+                YouTubeImportState.Idle -> Unit
+            }
         }
 
         if (showNameDialog) {
@@ -513,6 +636,7 @@ private fun NowPlayingHost(
 private fun AmbientHost(
     viewModel: PlayerViewModel,
     track: Track?,
+    lyrics: LyricsUiState,
     onExit: () -> Unit,
 ) {
     val playback by viewModel.playback.collectAsStateWithLifecycle()
@@ -520,6 +644,7 @@ private fun AmbientHost(
         state = playback,
         positionFlow = viewModel.positionMs,
         track = track,
+        lyrics = lyrics,
         onExit = onExit,
         onTogglePlay = viewModel::togglePlayPause,
         onNext = viewModel::skipNext,

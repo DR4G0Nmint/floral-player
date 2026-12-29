@@ -138,6 +138,9 @@ class PlayerController(private val context: Context) {
         refreshQueue()
     }
 
+    /** True when the live playback session already holds a queue. */
+    fun hasQueueItems(): Boolean = (controller?.mediaItemCount ?: 0) > 0
+
     suspend fun prepareMediaItem(track: Track): MediaItem = withContext(Dispatchers.IO) {
         val artwork = ArtworkLoader.loadBytes(context, track)
         track.toMediaItem(artwork)
@@ -161,6 +164,9 @@ class PlayerController(private val context: Context) {
     ) {
         val player = controller ?: return
         if (items.isEmpty()) return
+        // Never replace a queue that is already loaded in the live session:
+        // that would restart the current song and rewind it to an old position.
+        if (player.mediaItemCount > 0) return
         player.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), positionMs.coerceAtLeast(0L))
         player.shuffleModeEnabled = shuffle
         player.repeatMode = repeatMode.coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
@@ -294,17 +300,42 @@ class PlayerController(private val context: Context) {
         val artwork = withContext(Dispatchers.IO) { ArtworkLoader.loadBytes(context, track) }
         val player = controller ?: return
         val oldIndex = player.currentMediaItemIndex
-        val oldPosition = player.currentPosition
-        var replaced = false
+        val oldPosition = player.currentPosition.coerceAtLeast(0L)
+        val oldPlaying = player.playWhenReady
+        var replacedCurrent = false
         for (index in 0 until player.mediaItemCount) {
             val item = player.getMediaItemAt(index)
             if (item.mediaId == key) {
                 player.replaceMediaItem(index, track.toMediaItem(artwork))
-                replaced = true
+                if (index == oldIndex) replacedCurrent = true
             }
         }
-        if (replaced && oldIndex != C.INDEX_UNSET && oldPosition > 0L) {
+        if (replacedCurrent && oldIndex != C.INDEX_UNSET) {
             player.seekTo(oldIndex, oldPosition)
+            player.playWhenReady = oldPlaying
+        }
+        refreshState()
+    }
+
+    /** Rebuilds queued items for [key] after its title or artist changed. */
+    suspend fun refreshMetadataForTrack(key: String) {
+        val track = trackLookup[key] ?: return
+        val player = controller ?: return
+        val oldIndex = player.currentMediaItemIndex
+        val oldPosition = player.currentPosition.coerceAtLeast(0L)
+        val oldPlaying = player.playWhenReady
+        var replacedCurrent = false
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            if (item.mediaId == key) {
+                val artwork = if (index == oldIndex) item.mediaMetadata.artworkData else null
+                player.replaceMediaItem(index, track.toMediaItem(artwork))
+                if (index == oldIndex) replacedCurrent = true
+            }
+        }
+        if (replacedCurrent && oldIndex != C.INDEX_UNSET) {
+            player.seekTo(oldIndex, oldPosition)
+            player.playWhenReady = oldPlaying
         }
         refreshState()
     }
@@ -440,7 +471,10 @@ class PlayerController(private val context: Context) {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
         if (item.mediaMetadata.artworkData != null) return
-        if (player.isPlaying) return
+        // Replacing the current media item restarts the player at the start of
+        // the track. Only do it while paused or right at the start of a track,
+        // and always restore the exact position and play state afterwards.
+        if (player.isPlaying && player.currentPosition > 1_500L) return
         val key = item.mediaId
         if (!artworkRequested.add(key)) return
         val track = trackLookup[key] ?: return
@@ -452,7 +486,11 @@ class PlayerController(private val context: Context) {
             if (index == C.INDEX_UNSET) return@launch
             val currentItem = current.currentMediaItem ?: return@launch
             if (currentItem.mediaId != key || currentItem.mediaMetadata.artworkData != null) return@launch
+            val savedPosition = current.currentPosition.coerceAtLeast(0L)
+            val savedPlaying = current.playWhenReady
             current.replaceMediaItem(index, track.toMediaItem(artwork))
+            current.seekTo(index, savedPosition)
+            current.playWhenReady = savedPlaying
         }
     }
 }

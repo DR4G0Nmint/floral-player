@@ -1,9 +1,8 @@
 package com.dragon.floral
 
+import android.os.Build
 import android.os.Bundle
-import android.view.WindowInsets
 import android.view.WindowManager
-import android.view.animation.PathInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,7 +13,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.dragon.floral.playback.ForegroundState
 import com.dragon.floral.ui.FloralApp
 import com.dragon.floral.ui.FloralTheme
 
@@ -37,25 +35,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         applyFullscreen()
 
+        // Hand over to the Compose mask splash right away: the system splash
+        // must not fade the logo; the flower mask does the reveal.
         splashScreen.setOnExitAnimationListener { splashView ->
-            if (isAppInitialized) {
-                splashView.iconView.animate()
-                    .rotationBy(72f)
-                    .scaleX(4.2f)
-                    .scaleY(4.2f)
-                    .alpha(0f)
-                    .setDuration(420L)
-                    .setInterpolator(PathInterpolator(0.76f, 0f, 0.24f, 1f))
-                    .start()
-                splashView.view.animate()
-                    .alpha(0f)
-                    .setDuration(360L)
-                    .setStartDelay(80L)
-                    .withEndAction { splashView.remove() }
-                    .start()
-            } else {
-                splashView.remove()
-            }
+            splashView.remove()
         }
 
         setContent {
@@ -71,16 +54,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        ForegroundState.update(true)
-    }
-
-    override fun onStop() {
-        ForegroundState.update(false)
-        super.onStop()
-    }
-
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyFullscreen()
@@ -89,8 +62,11 @@ class MainActivity : ComponentActivity() {
     private fun applyFullscreen() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode =
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.systemBarsBehavior =

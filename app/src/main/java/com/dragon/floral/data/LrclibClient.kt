@@ -46,20 +46,22 @@ object LrclibClient {
             if (album.isNotBlank()) put("album_name", album.trim())
         }
         if (queryArtist != null) {
-            attempts += mapOf("track_name" to cleanTitle)
-        } else {
-            attempts += mapOf("q" to cleanTitle)
+            attempts += mapOf("track_name" to cleanTitle, "artist_name" to queryArtist)
+            attempts += mapOf("q" to "$cleanTitle $queryArtist")
         }
+        attempts += mapOf("track_name" to cleanTitle)
+        attempts += mapOf("q" to cleanTitle)
 
         try {
-            var sawEmpty = true
+            var sawResults = false
             for (params in attempts) {
                 val items = request(params)
                 if (items.length() == 0) continue
-                sawEmpty = false
+                sawResults = true
                 pickBest(items, cleanTitle, queryArtist, durationMs)?.let { return@withContext it }
             }
-            if (sawEmpty) OnlineLyricsResult.Error("The lyrics service returned an empty reply. Try again.") else OnlineLyricsResult.NotFound
+            // Empty or no acceptable match: let other sources try.
+            OnlineLyricsResult.NotFound
         } catch (_: Exception) {
             OnlineLyricsResult.Error("Could not reach the lyrics service. Check your internet connection and try again.")
         }
@@ -107,14 +109,22 @@ object LrclibClient {
             val candidateArtist = item.optString("artistName", "")
             val candidateDurationMs = (item.optDouble("duration", 0.0) * 1000.0).toLong()
 
-            var score = if (synced) 80 else 0
-            if (candidateTitle.equals(title, ignoreCase = true)) score += 10
-            if (artist != null && candidateArtist.contains(artist, ignoreCase = true)) score += 20
+            // Keep high standards: reject candidates whose title does not
+            // match the requested song at all.
+            if (!titlesMatch(title, candidateTitle)) continue
             val diffSec = if (durationMs > 0L && candidateDurationMs > 0L) {
                 abs(candidateDurationMs - durationMs) / 1000L
             } else {
                 -1L
             }
+            // Reject clearly different songs when we know the duration,
+            // but only when the artist is known. Without an artist we
+            // cannot tell songs apart, so rank by duration instead.
+            if (artist != null && diffSec >= 0L && diffSec > 30L) continue
+
+            var score = if (synced) 80 else 0
+            if (candidateTitle.equals(title, ignoreCase = true)) score += 10
+            if (artist != null && candidateArtist.contains(artist, ignoreCase = true)) score += 20
             score += when {
                 diffSec < 0L -> 0
                 diffSec <= 2L -> 60
@@ -135,8 +145,15 @@ object LrclibClient {
             }
         }
         // Only accept matches that are reasonably close. Reject low-quality guesses.
-        if (best != null && bestScore < 30) return null
+        if (best != null && bestScore < 40) return null
         return best
+    }
+
+    private fun titlesMatch(query: String, candidate: String): Boolean {
+        val a = query.trim().lowercase()
+        val b = candidate.trim().lowercase()
+        if (a.isBlank() || b.isBlank()) return false
+        return a == b || a.contains(b) || b.contains(a)
     }
 
     private fun optText(item: JSONObject, key: String): String? {

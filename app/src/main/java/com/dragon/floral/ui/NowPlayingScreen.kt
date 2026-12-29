@@ -1008,10 +1008,9 @@ private fun LyricsPanel(
     when (state) {
         LyricsUiState.Idle, LyricsUiState.Loading -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
+                StepIrisSpinner(
+                    size = 28.dp,
                     color = palette.accent,
-                    strokeWidth = 2.dp,
                 )
             }
         }
@@ -1065,10 +1064,9 @@ private fun LyricsPanel(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (fetching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
+                            StepIrisSpinner(
+                                size = 16.dp,
                                 color = palette.accent,
-                                strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
