@@ -17,19 +17,21 @@ android {
         applicationId = "com.dragon.floral"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
-        ndk {
-            // The bundled yt-dlp Python/FFmpeg libraries are large; phones use arm64.
-            abiFilters += listOf("arm64-v8a")
+        versionCode = 5
+        versionName = "1.2.2"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
         }
     }
 
     buildTypes {
         debug {
-            ndk {
-                abiFilters += listOf("arm64-v8a")
-            }
         }
         release {
             isMinifyEnabled = true
@@ -98,6 +100,9 @@ dependencies {
     val youtubedlVersion = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlVersion")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlVersion")
+
+    // BZip2 decompression for bsdiff delta patches (also pulled in by yt-dlp).
+    implementation("org.apache.commons:commons-compress:1.12")
 
     // Local Chromaprint fingerprinting (MediaCodec) for AcoustID recognition.
     implementation("com.github.cy745:fpcalc:1.3")

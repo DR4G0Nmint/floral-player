@@ -11,3 +11,7 @@ captures/
 .cxx/
 *.apk
 *.aab
+__pycache__/
+pc_mirror.log
+pc_mirror.out
+pc_mirror_downloads/

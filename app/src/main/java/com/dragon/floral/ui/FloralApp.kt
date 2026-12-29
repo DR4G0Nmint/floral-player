@@ -25,7 +25,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
@@ -37,6 +41,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -74,7 +79,60 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dragon.floral.data.Track
+import com.dragon.floral.data.UpdateManager
 import kotlinx.coroutines.delay
+
+/** Small pill that shows what the updater is doing. */
+@Composable
+private fun UpdateStatusNotice(status: UpdateManager.Status) {
+    val palette = floralColors
+    val active = status.stage == UpdateManager.Stage.CHECKING ||
+        status.stage == UpdateManager.Stage.DOWNLOADING ||
+        status.stage == UpdateManager.Stage.APPLYING ||
+        status.stage == UpdateManager.Stage.INSTALLING
+    val label = when (status.stage) {
+        UpdateManager.Stage.CHECKING -> "Checking for updates"
+        UpdateManager.Stage.DOWNLOADING -> status.text.ifEmpty { "Downloading update" }
+        UpdateManager.Stage.APPLYING -> status.text.ifEmpty { "Applying update" }
+        UpdateManager.Stage.INSTALLING -> status.text.ifEmpty { "Installing update" }
+        UpdateManager.Stage.FAILED -> status.text.ifEmpty { "Update failed" }
+        UpdateManager.Stage.IDLE -> ""
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = palette.surface,
+        contentColor = palette.textPrimary,
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (active) {
+                StepIrisSpinner(size = 14.dp, color = palette.accent)
+                Spacer(Modifier.width(9.dp))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .width(8.dp)
+                        .height(8.dp)
+                        .background(
+                            if (status.stage == UpdateManager.Stage.FAILED) Color(0xFFE57373)
+                            else palette.accent,
+                            RoundedCornerShape(50),
+                        ),
+                )
+                Spacer(Modifier.width(9.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textPrimary,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
 private class IdleClock {
     private var lastActivity = SystemClock.elapsedRealtime()
@@ -121,6 +179,15 @@ fun FloralApp(
     val imeVisible = WindowInsets.isImeVisible
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val updateStatus = UpdateManager.status
+
+    // Hide the failed notice after a short time.
+    LaunchedEffect(updateStatus) {
+        if (updateStatus.stage == UpdateManager.Stage.FAILED) {
+            delay(6000)
+            UpdateManager.dismiss()
+        }
+    }
 
     val requestBatteryOptimization: () -> Unit = {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -336,6 +403,22 @@ fun FloralApp(
                 }
             },
     ) {
+        // Top gradient sits in the root so it also paints behind the status
+        // bar and cutout area. Content stays below with its own insets.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            palette.accentSoft.copy(alpha = if (palette.isDark) 0.42f else 0.62f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -354,19 +437,6 @@ fun FloralApp(
                     },
                 ),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(300.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                palette.accentSoft.copy(alpha = if (palette.isDark) 0.42f else 0.62f),
-                                Color.Transparent,
-                            ),
-                        ),
-                    ),
-            )
 
             Box(
                 modifier = Modifier
@@ -438,21 +508,34 @@ fun FloralApp(
                 )
             }
 
-            AnimatedVisibility(
-                visible = youtubeImport is YouTubeImportState.Running && !youtubeDialogOpen,
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 6.dp, start = 16.dp, end = 16.dp),
-                enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { -it },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val runningImport = youtubeImport as? YouTubeImportState.Running
-                if (runningImport != null) {
-                    YouTubeImportNotice(
-                        state = runningImport,
-                        onClick = { youtubeDialogOpen = true },
-                    )
+                AnimatedVisibility(
+                    visible = youtubeImport is YouTubeImportState.Running && !youtubeDialogOpen,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { -it },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
+                ) {
+                    val runningImport = youtubeImport as? YouTubeImportState.Running
+                    if (runningImport != null) {
+                        YouTubeImportNotice(
+                            state = runningImport,
+                            onClick = { youtubeDialogOpen = true },
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = updateStatus.stage != UpdateManager.Stage.IDLE && !idle,
+                    enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { -it },
+                    exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
+                ) {
+                    UpdateStatusNotice(status = updateStatus)
                 }
             }
 

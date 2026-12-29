@@ -40,15 +40,33 @@ data class MirrorFileEntry(
  */
 object PcMirrorClient {
 
-    private val HOSTS = listOf(
-        "light-toes-lie-746b.loca.lt",
+    private data class Host(val url: String, val trustAll: Boolean)
+
+    // Resolve scheme and port once so every request avoids extra work.
+    private val HOSTS: List<Host> = listOf(
+        "floral-pc-mirror-unique123.loca.lt",
         "bloomx6.taileb43d4.ts.net",
         "100.115.5.11"
-    )
-    private const val PORT = 8800
-    private const val PATH = "/mirror"
+    ).map { host ->
+        if (host.endsWith(".loca.lt")) {
+            Host("https://$host:443/mirror", trustAll = true)
+        } else {
+            Host("http://$host:8800/mirror", trustAll = false)
+        }
+    }
 
-    private const val LIST_CHUNK = 50
+    // Building an SSLContext is expensive, so build it once and reuse it.
+    private val trustAllSocketFactory by lazy {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+        })
+        SSLContext.getInstance("TLS").apply { init(null, trustAll, null) }.socketFactory
+    }
+    private val trustAllHostnameVerifier = HostnameVerifier { _, _ -> true }
+
+    private const val LIST_CHUNK = 200
     private const val FILE_CHUNK = 256 * 1024
     private const val POLL_READ_TIMEOUT_MS = 30_000
 
@@ -233,10 +251,9 @@ object PcMirrorClient {
     private fun post(json: String, readTimeoutMs: Int): String? {
         val data = json.toByteArray(Charsets.UTF_8)
         for (host in HOSTS) {
+            var connection: HttpURLConnection? = null
             try {
-                val scheme = if (host.endsWith(".loca.lt")) "https" else "http"
-                val port = if (host.endsWith(".loca.lt")) 443 else PORT
-                val connection = URL("$scheme://$host:$port$PATH").openConnection() as HttpURLConnection
+                connection = URL(host.url).openConnection() as HttpURLConnection
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.connectTimeout = 15000
@@ -244,17 +261,9 @@ object PcMirrorClient {
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.setRequestProperty("Bypass-Tunnel-Reminder", "true")
                 connection.setFixedLengthStreamingMode(data.size)
-                if (scheme == "https") {
-                    val httpsConnection = connection as HttpsURLConnection
-                    val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
-                        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-                        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
-                        override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-                    })
-                    val sslContext = SSLContext.getInstance("TLS")
-                    sslContext.init(null, trustAll, null)
-                    httpsConnection.sslSocketFactory = sslContext.socketFactory
-                    httpsConnection.hostnameVerifier = HostnameVerifier { _, _ -> true }
+                if (host.trustAll && connection is HttpsURLConnection) {
+                    connection.sslSocketFactory = trustAllSocketFactory
+                    connection.hostnameVerifier = trustAllHostnameVerifier
                 }
                 connection.outputStream.use { it.write(data) }
                 val code = connection.responseCode
@@ -267,6 +276,8 @@ object PcMirrorClient {
                 }
             } catch (_: Exception) {
                 // Try the next host.
+            } finally {
+                connection?.disconnect()
             }
         }
         return null

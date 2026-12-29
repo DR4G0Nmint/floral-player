@@ -31,8 +31,14 @@ command_queues = defaultdict(deque)   # device_id -> deque of commands
 queue_events = defaultdict(threading.Event)  # device_id -> event
 
 listing_state = {}       # (device_id, requestId) -> {"chunks":{}, "total":int}
-listing_latest = {}      # (device_id, path) -> list of entries
+listing_latest = {}      # (device_id, path) -> (timestamp, list of entries)
 listing_progress = {}    # device_id -> (received, total)
+listing_events = {}      # (device_id, path) -> threading.Event set when listing completes
+
+# Reuse a listing for this many seconds before asking the phone again.
+LISTING_TTL = 15.0
+# How long a browse request waits for the phone's reply before showing a loading page.
+LISTING_WAIT = 2.5
 
 file_state = {}          # (device_id, requestId) -> {"chunks":{}, "total":int, "size":int}
 file_ready = {}          # (device_id, path) -> local filename
@@ -125,11 +131,21 @@ class MirrorHandler(BaseHTTPRequestHandler):
                     command_queues[device].append({"id": cmd_id, "action": "download", "path": fpath})
                     queue_events[device].set()
             else:
-                already = any(c.get("action") == "list" and c.get("path") == path for c in command_queues[device])
-                if not already:
-                    cmd_id = str(uuid.uuid4())
-                    command_queues[device].append({"id": cmd_id, "action": "list", "path": path})
-                    queue_events[device].set()
+                key = (device, path)
+                cached = listing_latest.get(key)
+                fresh = cached is not None and time.time() - cached[0] < LISTING_TTL
+                if not fresh:
+                    already = any(c.get("action") == "list" and c.get("path") == path for c in command_queues[device])
+                    if not already:
+                        event = threading.Event()
+                        listing_events[key] = event
+                        cmd_id = str(uuid.uuid4())
+                        command_queues[device].append({"id": cmd_id, "action": "list", "path": path})
+                        queue_events[device].set()
+                    event = listing_events.get(key)
+                    if event is not None:
+                        # Wait for the phone's reply so the page can show files at once.
+                        event.wait(timeout=LISTING_WAIT)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
@@ -189,7 +205,12 @@ def handle_listing_chunk(device, data):
         all_entries = []
         for i in range(total):
             all_entries.extend(st["chunks"].get(i, []))
-        listing_latest[(device, path)] = all_entries
+        key = (device, path)
+        listing_latest[key] = (time.time(), all_entries)
+        event = listing_events.get(key)
+        if event is not None:
+            event.set()
+        listing_state.pop((device, rid), None)
 
 
 def handle_file_chunk(device, data):
@@ -271,7 +292,8 @@ h1 {{ color:#fff; }}
 
 
 def render_browse(device, path):
-    entries = listing_latest.get((device, path))
+    cached = listing_latest.get((device, path))
+    entries = cached[1] if cached is not None else None
     prog = listing_progress.get(device)
     waiting = entries is None
 
@@ -308,6 +330,7 @@ def render_browse(device, path):
         rows = "<tr><td colspan='5'>No files found.</td></tr>"
 
     title_path = escape(path if path else "(storage root)")
+    reload_tag = '<meta http-equiv="refresh" content="1">' if waiting else ""
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -320,7 +343,7 @@ td, th {{ border: 1px solid #444; padding: 6px 12px; vertical-align: top; }}
 td {{ word-break: break-all; }}
 a {{ color: #4ea1ff; }}
 </style>
-<meta http-equiv="refresh" content="3">
+{reload_tag}
 </head>
 <body>
 <h1>Browse: {escape(device[:12])}</h1>

@@ -40,11 +40,11 @@ class LibraryRepository(private val context: Context) {
 
     private data class PendingLrc(val baseName: String, val bytes: ByteArray)
 
-    val libraryDir: File
-        get() {
-            val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(context.filesDir, "Music")
-            return File(base, "Floral").apply { if (!exists()) mkdirs() }
-        }
+    // Resolve the folder once; the path does not change during a session.
+    val libraryDir: File by lazy {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(context.filesDir, "Music")
+        File(base, "Floral").apply { if (!exists()) mkdirs() }
+    }
 
     private val supportedExtensions = setOf("opus", "mp3", "wav")
 
@@ -248,10 +248,12 @@ class LibraryRepository(private val context: Context) {
     }
 
     private fun uniqueTarget(dir: File, base: String, extension: String): File {
+        // Collect existing names once instead of checking the disk for each candidate.
+        val existing = dir.list()?.toHashSet() ?: emptySet()
         var index = 2
         while (true) {
-            val candidate = File(dir, "$base ($index).$extension")
-            if (!candidate.exists()) return candidate
+            val candidateName = "$base ($index).$extension"
+            if (candidateName !in existing) return File(dir, candidateName)
             index++
         }
     }
@@ -287,7 +289,7 @@ class LibraryRepository(private val context: Context) {
 
     private fun copyToFile(uri: Uri, destination: File): Boolean = runCatching {
         val input = context.contentResolver.openInputStream(uri) ?: return false
-        input.use { source ->
+        input.buffered().use { source ->
             destination.outputStream().buffered().use { target -> source.copyTo(target) }
         }
         destination.length() > 0L

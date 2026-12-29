@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -13,6 +16,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.dragon.floral.data.UpdateManager
 import com.dragon.floral.ui.FloralApp
 import com.dragon.floral.ui.FloralTheme
 
@@ -39,6 +43,11 @@ class MainActivity : ComponentActivity() {
         // must not fade the logo; the flower mask does the reveal.
         splashScreen.setOnExitAnimationListener { splashView ->
             splashView.remove()
+        }
+
+        // Check for updates in the background.
+        lifecycleScope.launch(Dispatchers.IO) {
+            UpdateManager.checkAndUpdate(this@MainActivity)
         }
 
         setContent {
