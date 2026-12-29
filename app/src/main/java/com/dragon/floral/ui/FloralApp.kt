@@ -403,22 +403,6 @@ fun FloralApp(
                 }
             },
     ) {
-        // Top gradient sits in the root so it also paints behind the status
-        // bar and cutout area. Content stays below with its own insets.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            palette.accentSoft.copy(alpha = if (palette.isDark) 0.42f else 0.62f),
-                            Color.Transparent,
-                        ),
-                    ),
-                ),
-        )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()

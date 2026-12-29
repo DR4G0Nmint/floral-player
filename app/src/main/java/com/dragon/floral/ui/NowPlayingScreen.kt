@@ -157,14 +157,7 @@ fun NowPlayingScreen(
                 indication = null,
                 onClick = {},
             )
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        palette.background,
-                        if (palette.isDark) palette.background else Color(0xFFF1E5DE),
-                    ),
-                ),
-            ),
+            .background(palette.background),
     ) {
         Column(
             modifier = Modifier
