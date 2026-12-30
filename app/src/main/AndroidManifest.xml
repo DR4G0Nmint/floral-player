@@ -15,6 +15,7 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
 
     <application
         android:usesCleartextTraffic="true"
@@ -39,12 +40,20 @@
 
         <activity
             android:name=".AmbientActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"
+            android:process=":aod"
             android:showWhenLocked="true"
+            android:taskAffinity=""
             android:turnScreenOn="true"
             android:theme="@style/Theme.Floral.Ambient" />
+
+        <provider
+            android:name=".AodStateProvider"
+            android:authorities="${applicationId}.aodstate"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

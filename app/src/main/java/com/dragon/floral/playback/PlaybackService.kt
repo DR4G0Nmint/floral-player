@@ -1,7 +1,6 @@
 package com.dragon.floral.playback
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -114,7 +113,7 @@ class PlaybackService : MediaSessionService() {
         ) {
             return
         }
-        if (AmbientState.active) return
+        if (AmbientState.isActive(this)) return
         val intent = Intent(this, AmbientActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -145,24 +144,23 @@ class PlaybackService : MediaSessionService() {
                 .setAutoCancel(true)
                 .build()
             val manager = getSystemService(NotificationManager::class.java)
+            // Direct start works while the app may start activities from the
+            // background. On newer Android versions this is blocked.
             runCatching { startActivity(intent) }
-            val km = getSystemService(KeyguardManager::class.java)
-            val handler = Handler(Looper.getMainLooper())
-            var attempts = 0
-            val post = object : Runnable {
-                override fun run() {
-                    if (AmbientState.active) return
-                    if (km?.isDeviceLocked == true || attempts >= 10) {
-                        runCatching {
-                            manager?.notify(AmbientState.AOD_NOTIFICATION_ID, notification)
-                        }.onFailure { Log.w("Floral", "Could not post the AOD notification", it) }
-                    } else {
-                        attempts++
-                        handler.postDelayed(this, 300L)
-                    }
-                }
-            }
-            handler.postDelayed(post, 300L)
+                .onFailure { Log.w("Floral", "Could not open the AOD screen", it) }
+            runCatching {
+                manager?.notify(AmbientState.AOD_NOTIFICATION_ID, notification)
+            }.onFailure { Log.w("Floral", "Could not post the AOD notification", it) }
+            // Some devices do not launch the full-screen intent themselves
+            // (for example when the keyguard is not secure or a system AOD
+            // dream already runs). The posted notification allowlists this
+            // PendingIntent for a short time, so send it ourselves to bring
+            // the AOD up over the lock screen or system AOD.
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (AmbientState.isActive(this)) return@postDelayed
+                runCatching { pendingIntent.send() }
+                    .onFailure { Log.w("Floral", "Could not send the AOD intent", it) }
+            }, 700L)
         } else {
             runCatching { startActivity(intent) }
                 .onFailure { Log.w("Floral", "Could not open the AOD screen", it) }
