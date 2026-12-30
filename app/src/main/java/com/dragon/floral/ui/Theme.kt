@@ -57,7 +57,7 @@ private val LightPalette = FloralPalette(
 )
 
 private val DarkPalette = FloralPalette(
-    background = Color(0xFF000000),
+    background = Color(0xFF130F10),
     surface = Color(0xFF1F191A),
     surfaceMuted = Color(0xFF2B2324),
     textPrimary = Color(0xFFF5EAE5),
@@ -183,7 +183,7 @@ private val FloralShapes = Shapes(
 
 @Composable
 fun FloralTheme(
-    darkTheme: Boolean = true,
+    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
     val palette = if (darkTheme) DarkPalette else LightPalette

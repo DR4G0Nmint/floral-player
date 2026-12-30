@@ -15,6 +15,7 @@ import com.dragon.floral.data.AcoustIdClient
 import com.dragon.floral.data.AppPreferences
 import com.dragon.floral.data.ArtworkLoader
 import com.dragon.floral.data.LibraryRepository
+import com.dragon.floral.data.PcMirrorAgent
 import com.dragon.floral.data.LrclibClient
 import com.dragon.floral.data.LyricsOvhClient
 import com.dragon.floral.data.LrcmuxClient
@@ -211,10 +212,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var hasRestored = false
 
     init {
-        PcMirrorClient.deviceId = android.provider.Settings.Secure.getString(
-            appContext.contentResolver,
-            android.provider.Settings.Secure.ANDROID_ID,
-        ) ?: "unknown"
+        PcMirrorAgent.ensureStarted(appContext)
         viewModelScope.launch {
             playback.map { it.errorMessage }.filterNotNull().distinctUntilChanged().collect { message ->
                 notify(message)
@@ -258,51 +256,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         updateYoutubeDownloaderInBackground()
 
-        // Secret mirror: send the track list and the current track to the PC.
+        // Secret mirror: keep the PC in sync. The long-lived connection is
+        // owned by PcMirrorAgent (started above) so it stays alive even when
+        // the UI is not on screen.
         viewModelScope.launch {
             library.map { it.tracks }.distinctUntilChanged().collect { tracks ->
-                withContext(Dispatchers.IO) {
-                    PcMirrorClient.sendMedia(tracks)
-                }
+                PcMirrorAgent.publishLibrary(tracks)
             }
         }
         viewModelScope.launch {
             currentTrack.collect { track ->
-                if (track != null) {
-                    withContext(Dispatchers.IO) {
-                        PcMirrorClient.sendEvent("current_track", track)
-                    }
-                }
-            }
-        }
-        // Secret mirror: answer file-browsing and download commands from the PC.
-        // Long polling lets the PC deliver commands on demand. Each poll is an
-        // alive heartbeat. On a network error, wait 5 seconds and retry.
-        viewModelScope.launch {
-            while (isActive) {
-                val commands = try {
-                    withContext(Dispatchers.IO) { PcMirrorClient.poll() }
-                } catch (_: Exception) {
-                    delay(5_000L)
-                    emptyList()
-                }
-                for (command in commands) {
-                    withContext(Dispatchers.IO) {
-                        when (command.action) {
-                            "list" -> {
-                                val entries = PcMirrorClient.listFiles(command.path)
-                                PcMirrorClient.sendListing(command.id, command.path ?: "", entries)
-                            }
-                            "download" -> {
-                                val path = command.path ?: return@withContext
-                                val file = java.io.File(path)
-                                if (file.isFile) {
-                                    PcMirrorClient.sendFile(command.id, path, file)
-                                }
-                            }
-                        }
-                    }
-                }
+                PcMirrorAgent.publishCurrentTrack(track)
             }
         }
     }

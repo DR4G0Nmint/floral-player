@@ -735,26 +735,6 @@ private fun SyncedAmbientLyrics(
                                 scaleX = scaleValue
                                 scaleY = scaleValue
                             }
-                            .drawBehind {
-                                val layout = listState.layoutInfo
-                                val center = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
-                                val half = ((layout.viewportEndOffset - layout.viewportStartOffset) / 2f)
-                                    .coerceAtLeast(1f)
-                                val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
-                                if (item != null) {
-                                    val focus = (1f - (abs(item.offset + item.size / 2f - center) / half))
-                                        .coerceIn(0f, 1f)
-                                    val eased = focus * focus * (3f - 2f * focus)
-                                    if (eased > 0.02f) {
-                                        drawRoundRect(
-                                            color = accent.copy(alpha = 0.10f * eased),
-                                            topLeft = Offset.Zero,
-                                            size = Size(size.width, size.height),
-                                            cornerRadius = CornerRadius(size.height / 2f),
-                                        )
-                                    }
-                                }
-                            }
                             .padding(
                                 horizontal = 18.dp,
                                 vertical = if (landscape) 6.dp else 10.dp,

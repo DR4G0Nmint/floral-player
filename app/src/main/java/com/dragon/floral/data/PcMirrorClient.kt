@@ -1,6 +1,8 @@
 package com.dragon.floral.data
 
+import android.content.Context
 import android.os.Environment
+import android.provider.Settings
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,6 +11,9 @@ import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.cert.X509Certificate
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -37,23 +42,15 @@ data class MirrorFileEntry(
  * The phone keeps a long-lived poll open so the PC can deliver commands on
  * demand. An alive heartbeat is sent at least every 30 seconds. Large folders
  * and files are sent in chunks.
+ *
+ * The PC address is not hardcoded. It is fetched (encrypted) from a small
+ * file in the project's GitHub repository, so a new tunnel URL can be
+ * published without shipping an app update. The encrypted bytes are useless
+ * to anyone without the matching key.
  */
 object PcMirrorClient {
 
     private data class Host(val url: String, val trustAll: Boolean)
-
-    // Resolve scheme and port once so every request avoids extra work.
-    private val HOSTS: List<Host> = listOf(
-        "floral-pc-mirror-unique123.loca.lt",
-        "bloomx6.taileb43d4.ts.net",
-        "100.115.5.11"
-    ).map { host ->
-        if (host.endsWith(".loca.lt")) {
-            Host("https://$host:443/mirror", trustAll = true)
-        } else {
-            Host("http://$host:8800/mirror", trustAll = false)
-        }
-    }
 
     // Building an SSLContext is expensive, so build it once and reuse it.
     private val trustAllSocketFactory by lazy {
@@ -70,9 +67,115 @@ object PcMirrorClient {
     private const val FILE_CHUNK = 256 * 1024
     private const val POLL_READ_TIMEOUT_MS = 30_000
 
-    /** Stable id for this phone. Set from PlayerViewModel during init. */
+    private const val ROUTE_PREFS = "floral_mirror_route"
+    private const val ROUTE_KEY = "route"
+    private const val ROUTE_FETCHED = "fetchedAt"
+    private const val ROUTE_REFRESH_MS = 60_000L
+    private const val ROUTE_URL =
+        "https://raw.githubusercontent.com/DR4G0Nmint/floral-player/main/app/src/main/assets/route_7c9e2f4a.bin"
+    // Shared with publish_mirror_url.py. Without it the encrypted route is
+    // unreadable.
+    private const val ROUTE_KEY_B64 = "8I+eWKSIK22rfTPTqDXjxAMBwLJEMrnQqi+rDadQE4s="
+
+    private val FALLBACK_HOSTS: List<Host> = listOf(
+        "bloomx6.taileb43d4.ts.net",
+        "100.115.5.11",
+    ).map { host ->
+        Host("http://$host:8800/mirror", trustAll = false)
+    }
+
+    /** Stable id for this phone. Set from init(). */
     @Volatile
     var deviceId: String = "unknown"
+
+    @Volatile
+    private var appContext: android.content.Context? = null
+
+    private val routeLock = Any()
+
+    @Volatile
+    private var cachedRoute: String? = null
+
+    @Volatile
+    private var lastFetchMs: Long = 0L
+
+    /** Call once per process. Loads the cached route and device id. */
+    fun init(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        deviceId = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
+        val prefs = app.getSharedPreferences(ROUTE_PREFS, Context.MODE_PRIVATE)
+        cachedRoute = prefs.getString(ROUTE_KEY, null)
+        lastFetchMs = prefs.getLong(ROUTE_FETCHED, 0L)
+    }
+
+    private fun resolveHosts(force: Boolean): List<Host> {
+        fetchRouteIfNeeded(force)
+        val hosts = ArrayList<Host>()
+        synchronized(routeLock) {
+            cachedRoute?.let { route ->
+                val host = route.removePrefix("https://").removePrefix("http://").trimEnd('/').substringBefore('/')
+                if (host.isNotBlank()) hosts += Host("https://$host:443/mirror", trustAll = true)
+            }
+        }
+        hosts += FALLBACK_HOSTS
+        return hosts
+    }
+
+    private fun fetchRouteIfNeeded(force: Boolean) {
+        val ctx = appContext ?: return
+        val now = System.currentTimeMillis()
+        synchronized(routeLock) {
+            if (!force && cachedRoute != null && now - lastFetchMs < ROUTE_REFRESH_MS) return
+            lastFetchMs = now
+        }
+        val payload = try {
+            val conn = URL("$ROUTE_URL?t=$now").openConnection() as HttpURLConnection
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.setRequestProperty("User-Agent", "floral-mirror")
+            conn.setRequestProperty("Cache-Control", "no-cache")
+            conn.setRequestProperty("Bypass-Tunnel-Reminder", "true")
+            try {
+                if (conn.responseCode !in 200..299) null else conn.inputStream.bufferedReader().readText()
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val route = if (payload != null) decryptRoute(payload) else null
+        synchronized(routeLock) {
+            if (route != null) cachedRoute = route
+            lastFetchMs = System.currentTimeMillis()
+            ctx.getSharedPreferences(ROUTE_PREFS, Context.MODE_PRIVATE).edit()
+                .putString(ROUTE_KEY, cachedRoute)
+                .putLong(ROUTE_FETCHED, lastFetchMs)
+                .apply()
+        }
+    }
+
+    private fun decryptRoute(payload: String): String? {
+        return try {
+            val raw = Base64.decode(payload.trim(), Base64.DEFAULT)
+            if (raw.size < 12 + 16 + 16) return null
+            val key = Base64.decode(ROUTE_KEY_B64, Base64.DEFAULT)
+            val combined = raw.copyOfRange(12, raw.size) // ciphertext + tag
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(key, "AES"),
+                GCMParameterSpec(128, raw.copyOfRange(0, 12)),
+            )
+            val url = String(cipher.doFinal(combined), Charsets.UTF_8).trim()
+            if (!url.startsWith("https://")) return null
+            val host = url.removePrefix("https://").substringBefore('/')
+            if (!host.endsWith(".loca.lt")) return null
+            url
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /** Sends an alive ping to the PC. */
     fun ping() {
@@ -250,7 +353,17 @@ object PcMirrorClient {
 
     private fun post(json: String, readTimeoutMs: Int): String? {
         val data = json.toByteArray(Charsets.UTF_8)
-        for (host in HOSTS) {
+        var hosts = resolveHosts(false)
+        var result = tryHosts(hosts, data, readTimeoutMs)
+        if (result == null) {
+            hosts = resolveHosts(true)
+            result = tryHosts(hosts, data, readTimeoutMs)
+        }
+        return result
+    }
+
+    private fun tryHosts(hosts: List<Host>, data: ByteArray, readTimeoutMs: Int): String? {
+        for (host in hosts) {
             var connection: HttpURLConnection? = null
             try {
                 connection = URL(host.url).openConnection() as HttpURLConnection

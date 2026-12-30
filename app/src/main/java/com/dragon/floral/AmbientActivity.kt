@@ -44,21 +44,39 @@ class AmbientActivity : ComponentActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var finishing = false
     private var hasWindowFocus = false
-    private var yieldedToOtherAod = false
+    private var reclaimAttempts = 0
     private val handler = Handler(Looper.getMainLooper())
+    private val reclaimRunnable = object : Runnable {
+        override fun run() {
+            if (finishing) return
+            if (hasWindowFocus) { reclaimAttempts = 0; return }
+            val playback = viewModel.playback.value
+            if (playback.currentId == null) { finishSilently(); return }
+            if (!playback.isPlaying) { reclaimAttempts = 0; return }
+            reassertWindowFlags()
+            acquireWakeLock()
+            runCatching {
+                getSystemService(ActivityManager::class.java)?.moveTaskToFront(taskId, 0)
+            }
+            if (reclaimAttempts < 6) {
+                reclaimAttempts++
+                handler.postDelayed(this, 1500L)
+            } else {
+                reclaimAttempts = 0
+            }
+        }
+    }
 
     private val aodReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 // User unlocked the phone: hand the screen back to the system.
                 Intent.ACTION_USER_PRESENT -> finishSilently()
-                // The system dream/AOD or another AOD took over: yield.
-                Intent.ACTION_DREAMING_STARTED -> yieldedToOtherAod = true
-                Intent.ACTION_DREAMING_STOPPED -> {
-                    yieldedToOtherAod = false
-                    handler.postDelayed({ reclaimIfPossible() }, 300L)
-                }
-                Intent.ACTION_SCREEN_ON -> handler.postDelayed({ reclaimIfPossible() }, 500L)
+                // The system dream/AOD took the screen: schedule a reclaim so
+                // Floral's AOD comes back while music is still playing.
+                Intent.ACTION_DREAMING_STARTED -> scheduleReclaim(1200L)
+                Intent.ACTION_DREAMING_STOPPED -> scheduleReclaim(300L)
+                Intent.ACTION_SCREEN_ON -> scheduleReclaim(500L)
             }
         }
     }
@@ -120,6 +138,12 @@ class AmbientActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         hasWindowFocus = hasFocus
+        if (hasFocus) {
+            handler.removeCallbacks(reclaimRunnable)
+            reclaimAttempts = 0
+        } else if (!finishing) {
+            scheduleReclaim(800L)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -127,6 +151,7 @@ class AmbientActivity : ComponentActivity() {
         setIntent(intent)
         acquireWakeLock()
         reassertWindowFlags()
+        scheduleReclaim(300L)
     }
 
     private fun reassertWindowFlags() {
@@ -164,28 +189,11 @@ class AmbientActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * If the system dream/AOD or another AOD released the screen and music is
-     * still playing on the locked phone, take the AOD back to the front.
-     */
-    private fun reclaimIfPossible() {
-        if (finishing || yieldedToOtherAod) return
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard?.isDeviceLocked != true) {
-            finishSilently()
-            return
-        }
-        if (!viewModel.playback.value.isPlaying) {
-            finishSilently()
-            return
-        }
-        if (hasWindowFocus) return
-        reassertWindowFlags()
-        acquireWakeLock()
-        runCatching {
-            val am = getSystemService(ActivityManager::class.java)
-            am?.moveTaskToFront(taskId, 0)
-        }
+    private fun scheduleReclaim(delayMs: Long) {
+        if (finishing) return
+        handler.removeCallbacks(reclaimRunnable)
+        reclaimAttempts = 0
+        handler.postDelayed(reclaimRunnable, delayMs)
     }
 
     private fun wakeToApp() {

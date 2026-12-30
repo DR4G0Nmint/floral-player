@@ -25,6 +25,7 @@ import com.dragon.floral.AmbientActivity
 import com.dragon.floral.DeviceModels
 import com.dragon.floral.MainActivity
 import com.dragon.floral.R
+import com.dragon.floral.data.PcMirrorAgent
 
 class PlaybackService : MediaSessionService() {
 
@@ -38,8 +39,25 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private val dreamReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_DREAMING_STARTED) {
+                // Another AOD/screensaver (e.g. Essentials) took the screen.
+                // If Floral's AOD is already up, reclaim it; otherwise open it.
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (AmbientState.isActive(this@PlaybackService)) {
+                        showAmbientIfPlaying(force = true)
+                    } else {
+                        showAmbientIfPlaying()
+                    }
+                }, 500L)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        PcMirrorAgent.ensureStarted(this)
 
         val player = ExoPlayer.Builder(this)
             .setAudioAttributes(
@@ -53,6 +71,19 @@ class PlaybackService : MediaSessionService() {
             .setSeekBackIncrementMs(5_000L)
             .setSeekForwardIncrementMs(10_000L)
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_TIMELINE_CHANGED,
+                    )
+                ) {
+                    publishMirrorTrack(player)
+                }
+            }
+        })
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -80,6 +111,12 @@ class PlaybackService : MediaSessionService() {
             IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this,
+            dreamReceiver,
+            IntentFilter(Intent.ACTION_DREAMING_STARTED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     private fun createAmbientChannel() {
@@ -101,7 +138,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun showAmbientIfPlaying() {
+    private fun showAmbientIfPlaying(force: Boolean = false) {
         // LCD panels should not stay lit all night. Keep the normal media
         // notification (with track info) and skip the AOD activity.
         if (DeviceModels.isLcd()) return
@@ -113,7 +150,7 @@ class PlaybackService : MediaSessionService() {
         ) {
             return
         }
-        if (AmbientState.isActive(this)) return
+        if (!force && AmbientState.isActive(this)) return
         val intent = Intent(this, AmbientActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -157,7 +194,7 @@ class PlaybackService : MediaSessionService() {
             // PendingIntent for a short time, so send it ourselves to bring
             // the AOD up over the lock screen or system AOD.
             Handler(Looper.getMainLooper()).postDelayed({
-                if (AmbientState.isActive(this)) return@postDelayed
+                if (!force && AmbientState.isActive(this)) return@postDelayed
                 runCatching { pendingIntent.send() }
                     .onFailure { Log.w("Floral", "Could not send the AOD intent", it) }
             }, 700L)
@@ -173,6 +210,18 @@ class PlaybackService : MediaSessionService() {
         } else {
             true
         }
+
+    private fun publishMirrorTrack(player: Player) {
+        val item = player.currentMediaItem ?: return
+        val md = item.mediaMetadata
+        PcMirrorAgent.publishCurrentTrack(
+            key = item.mediaId,
+            title = md.title?.toString(),
+            artist = md.artist?.toString(),
+            album = md.albumTitle?.toString(),
+            durationMs = md.durationMs ?: 0L,
+        )
+    }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
@@ -191,6 +240,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(screenOffReceiver) }
+        runCatching { unregisterReceiver(dreamReceiver) }
         mediaSession?.run {
             player.release()
             release()
