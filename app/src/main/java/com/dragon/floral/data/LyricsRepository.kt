@@ -77,6 +77,8 @@ class LyricsRepository(private val context: Context) {
         if (cleaned.isEmpty() || LrcParser.parse(cleaned) == null) return@withContext false
         runCatching {
             TrackPackage.writeLyrics(audio, cleaned)
+            // Also embed the lyrics into the Opus tags so other players see them.
+            runCatching { OpusTagEditor.writeTags(audio, lyrics = cleaned) }
             true
         }.getOrDefault(false)
     }

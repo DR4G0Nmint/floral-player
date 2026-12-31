@@ -20,8 +20,18 @@ object DeviceModels {
 
     fun model(): String = Build.MODEL.orEmpty()
 
+    fun manufacturer(): String = Build.MANUFACTURER.orEmpty()
+
     fun isLcd(): Boolean {
         val model = model().lowercase()
         return lcdModelTokens.any { token -> model.contains(token) }
     }
+
+    fun isSamsung(): Boolean = manufacturer().equals("samsung", ignoreCase = true)
+
+    /**
+     * Samsung AMOLED panels (including Galaxy A71 Super AMOLED Plus) can clamp
+     * very low window brightness to black. Use a slightly higher floor there.
+     */
+    fun aodBrightness(): Float = if (isSamsung() && !isLcd()) 0.06f else 0.04f
 }

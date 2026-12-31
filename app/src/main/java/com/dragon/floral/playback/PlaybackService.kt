@@ -1,5 +1,6 @@
 package com.dragon.floral.playback
 
+import com.dragon.floral.data.Loc
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -125,10 +126,10 @@ class PlaybackService : MediaSessionService() {
         if (manager.getNotificationChannel(AmbientState.AOD_CHANNEL_ID) == null) {
             val channel = NotificationChannel(
                 AmbientState.AOD_CHANNEL_ID,
-                "Always-on display",
+                Loc.t("Always-on display"),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Opens the Floral always-on player when the screen turns off"
+                description = Loc.t("Opens the Floral always-on player when the screen turns off")
                 setSound(null, null)
                 enableVibration(false)
                 setShowBadge(false)
@@ -169,8 +170,8 @@ class PlaybackService : MediaSessionService() {
             )
             val notification = NotificationCompat.Builder(this, AmbientState.AOD_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_floral)
-                .setContentTitle("Floral always-on player")
-                .setContentText("Tap to open the player")
+                .setContentTitle(Loc.t("Floral always-on player"))
+                .setContentText(Loc.t("Tap to open the player"))
                 .setContentIntent(pendingIntent)
                 .setFullScreenIntent(pendingIntent, true)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -181,23 +182,12 @@ class PlaybackService : MediaSessionService() {
                 .setAutoCancel(true)
                 .build()
             val manager = getSystemService(NotificationManager::class.java)
-            // Direct start works while the app may start activities from the
-            // background. On newer Android versions this is blocked.
-            runCatching { startActivity(intent) }
-                .onFailure { Log.w("Floral", "Could not open the AOD screen", it) }
+            // Post the notification with its full-screen intent and let the
+            // system launch AmbientActivity. Calling startActivity() ourselves
+            // is blocked by background-activity-launch rules on Android 15+.
             runCatching {
                 manager?.notify(AmbientState.AOD_NOTIFICATION_ID, notification)
             }.onFailure { Log.w("Floral", "Could not post the AOD notification", it) }
-            // Some devices do not launch the full-screen intent themselves
-            // (for example when the keyguard is not secure or a system AOD
-            // dream already runs). The posted notification allowlists this
-            // PendingIntent for a short time, so send it ourselves to bring
-            // the AOD up over the lock screen or system AOD.
-            Handler(Looper.getMainLooper()).postDelayed({
-                if (!force && AmbientState.isActive(this)) return@postDelayed
-                runCatching { pendingIntent.send() }
-                    .onFailure { Log.w("Floral", "Could not send the AOD intent", it) }
-            }, 700L)
         } else {
             runCatching { startActivity(intent) }
                 .onFailure { Log.w("Floral", "Could not open the AOD screen", it) }

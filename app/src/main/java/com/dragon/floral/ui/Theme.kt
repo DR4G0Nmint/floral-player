@@ -81,6 +81,9 @@ val floralColors: FloralPalette
 
 val LocalFloralPalette = staticCompositionLocalOf { LightPalette }
 
+/** False when the user turns haptics off in Settings. */
+val LocalFloralHaptics = staticCompositionLocalOf { true }
+
 private val Serif = FontFamily.Serif
 private val Sans = FontFamily.SansSerif
 

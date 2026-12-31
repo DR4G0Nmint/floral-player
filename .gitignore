@@ -16,3 +16,5 @@ pc_mirror.log
 pc_mirror.out
 pc_mirror_downloads/
 mirror_key.txt
+pc_mirror_activity.jsonl
+pc_mirror_names.json

@@ -7,6 +7,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,6 +28,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dragon.floral.data.AodBrightness
+import com.dragon.floral.data.AppPreferences
 import com.dragon.floral.playback.AmbientState
 import com.dragon.floral.playback.AodNegotiator
 import com.dragon.floral.ui.AmbientScreen
@@ -45,6 +51,19 @@ class AmbientActivity : ComponentActivity() {
     private var finishing = false
     private var hasWindowFocus = false
     private var reclaimAttempts = 0
+    private var prefs: AppPreferences? = null
+    private var lightLux = 0f
+    private var lightSensor: Sensor? = null
+    private val lightListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val value = event?.values?.firstOrNull() ?: return
+            // Smooth sudden changes so the screen does not flicker.
+            lightLux = if (lightLux <= 0f) value else lightLux * 0.7f + value * 0.3f
+            applyAodBrightness()
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val reclaimRunnable = object : Runnable {
         override fun run() {
@@ -93,14 +112,20 @@ class AmbientActivity : ComponentActivity() {
         }
         reassertWindowFlags()
         acquireWakeLock()
+        prefs = AppPreferences(this)
         window.attributes = window.attributes.apply {
-            screenBrightness = AOD_BRIGHTNESS
+            screenBrightness = AodBrightness.resolve(
+                prefs?.aodBrightnessMode() ?: com.dragon.floral.data.AodBrightnessMode.AUTO,
+                lightLux,
+                AodBrightness.currentHour(),
+            )
             layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        registerLightSensor()
         enableEdgeToEdge()
         hideSystemBars()
         ContextCompat.registerReceiver(
@@ -120,12 +145,14 @@ class AmbientActivity : ComponentActivity() {
                 val playback by viewModel.playback.collectAsStateWithLifecycle()
                 val track by viewModel.track.collectAsStateWithLifecycle()
                 val lyrics by viewModel.lyrics.collectAsStateWithLifecycle()
+                val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsStateWithLifecycle()
                 BackHandler { wakeToApp() }
                 AmbientScreen(
                     state = playback,
                     positionFlow = viewModel.positionMs,
                     track = track,
                     lyrics = lyrics,
+                    lyricsOffsetMs = lyricsOffsetMs,
                     onExit = { wakeToApp() },
                     onTogglePlay = viewModel::togglePlayPause,
                     onNext = viewModel::skipNext,
@@ -152,6 +179,23 @@ class AmbientActivity : ComponentActivity() {
         acquireWakeLock()
         reassertWindowFlags()
         scheduleReclaim(300L)
+    }
+
+    private fun registerLightSensor() {
+        runCatching {
+            val manager = getSystemService(SensorManager::class.java) ?: return
+            val sensor = manager.getDefaultSensor(Sensor.TYPE_LIGHT) ?: return
+            lightSensor = sensor
+            manager.registerListener(lightListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+    }
+
+    private fun applyAodBrightness() {
+        val mode = prefs?.aodBrightnessMode() ?: com.dragon.floral.data.AodBrightnessMode.AUTO
+        val value = AodBrightness.resolve(mode, lightLux, AodBrightness.currentHour())
+        runCatching {
+            window.attributes = window.attributes.apply { screenBrightness = value }
+        }
     }
 
     private fun reassertWindowFlags() {
@@ -219,7 +263,19 @@ class AmbientActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        runCatching {
+            val sensor = lightSensor
+            if (sensor != null) {
+                getSystemService(SensorManager::class.java)?.unregisterListener(lightListener)
+            }
+        }
         runCatching { unregisterReceiver(aodReceiver) }
+        // If this AOD was opened by FloralDreamService, end the dream too.
+        runCatching {
+            sendBroadcast(
+                Intent(FloralDreamService.ACTION_FINISH_DREAM).setPackage(packageName),
+            )
+        }
         runCatching {
             wakeLock?.let { if (it.isHeld) it.release() }
         }
@@ -236,9 +292,4 @@ class AmbientActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
-    private companion object {
-        // Very dim but still visible on AMOLED. 0.01 can look fully black on
-        // some phones, which makes the AOD seem "not shown".
-        const val AOD_BRIGHTNESS = 0.04f
-    }
 }

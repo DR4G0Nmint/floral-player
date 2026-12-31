@@ -1,5 +1,6 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -107,21 +108,33 @@ import com.dragon.floral.data.formatLibraryDuration
 import kotlin.math.roundToInt
 
 private fun songSummary(tracks: List<Track>): String {
-    val songLabel = if (tracks.size == 1) "1 song" else "${tracks.size} songs"
+    val songLabel = if (tracks.size == 1) Loc.t("1 song") else Loc.f("%d songs", tracks.size)
     val total = tracks.sumOf { it.durationMs }
-    return "$songLabel · ${formatLibraryDuration(total)}"
+    return Loc.f("%s · %s", songLabel, formatLibraryDuration(total))
 }
 
-private enum class SortMode(val label: String) {
-    TITLE("Title"),
-    ARTIST("Artist"),
-    RECENT("Recent"),
+private enum class SortMode {
+    TITLE, ARTIST, RECENT, LAST_PLAYED, MOST_PLAYED;
+
+    val label: String
+        get() = when (this) {
+            TITLE -> Loc.t("Title")
+            ARTIST -> Loc.t("Artist")
+            RECENT -> Loc.t("Recent")
+            LAST_PLAYED -> Loc.t("Last played")
+            MOST_PLAYED -> Loc.t("Most played")
+        }
 }
 
-private enum class LibraryFilter(val label: String) {
-    ALL("All"),
-    FAVORITES("Favorites"),
-    PLAYLISTS("Playlists"),
+private enum class LibraryFilter {
+    ALL, FAVORITES, PLAYLISTS;
+
+    val label: String
+        get() = when (this) {
+            ALL -> Loc.t("All")
+            FAVORITES -> Loc.t("Favorites")
+            PLAYLISTS -> Loc.t("Playlists")
+        }
 }
 
 @Composable
@@ -129,6 +142,8 @@ fun LibraryScreen(
     library: LibraryUiState,
     favorites: Set<String>,
     playlists: List<Playlist>,
+    playCounts: Map<String, Long>,
+    lastPlayed: Map<String, Long>,
     currentTrack: Track?,
     isPlaying: Boolean,
     userName: String?,
@@ -140,6 +155,7 @@ fun LibraryScreen(
     onImportYouTubePlaylist: (String) -> Unit,
     youtubeImport: YouTubeImportState,
     onOpenYouTubeProgress: () -> Unit,
+    youtubeDialogRequest: Int = 0,
     onPlay: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -166,6 +182,12 @@ fun LibraryScreen(
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
 
+    LaunchedEffect(youtubeDialogRequest) {
+        if (youtubeDialogRequest > 0 && youtubeImport !is YouTubeImportState.Running) {
+            youtubeImportOpen = true
+        }
+    }
+
     val openPlaylist = openPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
 
     LaunchedEffect(openPlaylistId, playlists) {
@@ -184,19 +206,28 @@ fun LibraryScreen(
 
     val byKey = remember(library.tracks) { library.tracks.associateBy { it.key } }
 
-    val visibleTracks by remember(library.tracks, favorites, query, filter, sortMode) {
+    val visibleTracks by remember(library.tracks, favorites, query, filter, sortMode, playCounts, lastPlayed) {
         derivedStateOf {
-            val needle = query.trim()
+            // Every word in the query must match a field, in any order, so
+            // "love artist" and "artist love" both work. Song file names,
+            // titles, artists and albums are all searched.
+            val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
             val filtered = library.tracks.filter { track ->
                 val filterMatch = when (filter) {
                     LibraryFilter.ALL -> true
                     LibraryFilter.FAVORITES -> track.key in favorites
                     LibraryFilter.PLAYLISTS -> true
                 }
-                val queryMatch = needle.isEmpty() ||
-                    track.title.contains(needle, ignoreCase = true) ||
-                    track.artist.contains(needle, ignoreCase = true) ||
-                    track.album.contains(needle, ignoreCase = true)
+                val haystack = buildString {
+                    append(track.title.lowercase())
+                    append(' ')
+                    append(track.artist.lowercase())
+                    append(' ')
+                    append(track.album.lowercase())
+                    append(' ')
+                    append(track.pathKey.lowercase())
+                }
+                val queryMatch = tokens.isEmpty() || tokens.all { haystack.contains(it) }
                 filterMatch && queryMatch
             }
             when (sortMode) {
@@ -208,6 +239,16 @@ fun LibraryScreen(
 
                 SortMode.RECENT -> filtered.sortedWith(
                     compareByDescending<Track> { it.dateAddedSec }
+                        .thenBy { it.title.lowercase() },
+                )
+
+                SortMode.LAST_PLAYED -> filtered.sortedWith(
+                    compareByDescending<Track> { lastPlayed[it.key] ?: 0L }
+                        .thenBy { it.title.lowercase() },
+                )
+
+                SortMode.MOST_PLAYED -> filtered.sortedWith(
+                    compareByDescending<Track> { playCounts[it.key] ?: 0L }
                         .thenBy { it.title.lowercase() },
                 )
             }
@@ -273,6 +314,18 @@ fun LibraryScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (openPlaylist == null && searchActive && query.isNotBlank()) {
+            item(key = "searchCount") {
+                val count = visibleTracks.size
+                Text(
+                    text = if (count == 1) Loc.f("%d song matches “%s”", 1, query.trim()) else Loc.f("%d songs match “%s”", count, query.trim()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = floralColors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
             }
         }
 
@@ -369,7 +422,7 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.End,
                         ) {
                             SecondaryActionButton(
-                                text = "New playlist",
+                                text = Loc.t("New playlist"),
                                 onClick = { createPlaylistOpen = true },
                             )
                         }
@@ -441,18 +494,18 @@ fun LibraryScreen(
         var urlInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { youtubeImportOpen = false },
-            title = { Text("Import from YouTube") },
+            title = { Text(Loc.t("Import from YouTube")) },
             text = {
                 Column {
                     OutlinedTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
                         singleLine = true,
-                        placeholder = { Text("Playlist or video link") },
+                        placeholder = { Text(Loc.t("Playlist or video link")) },
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Floral saves the audio as Opus files in your library. You can close the progress dialog and keep using the app; a small notice at the top shows the import until it finishes.",
+                        text = Loc.t("Floral saves the audio as Opus files in your library. You can close the progress dialog and keep using the app; a small notice at the top shows the import until it finishes."),
                         style = MaterialTheme.typography.bodySmall,
                         color = floralColors.textSecondary,
                     )
@@ -466,30 +519,30 @@ fun LibraryScreen(
                         youtubeImportOpen = false
                         onOpenYouTubeProgress()
                     },
-                ) { Text("Import") }
+                ) { Text(Loc.t("Import")) }
             },
             dismissButton = {
                 TextButton(
                     onClick = { youtubeImportOpen = false },
-                ) { Text("Cancel") }
+                ) { Text(Loc.t("Cancel")) }
             },
         )
     }
 
     if (createPlaylistOpen) {
         PlaylistNameDialog(
-            title = "New playlist",
+            title = Loc.t("New playlist"),
             initial = "",
-            confirmLabel = "Create",
+            confirmLabel = Loc.t("Create"),
             onDismiss = { createPlaylistOpen = false },
             onConfirm = onCreatePlaylist,
         )
     }
     renameTarget?.let { playlist ->
         PlaylistNameDialog(
-            title = "Rename playlist",
+            title = Loc.t("Rename playlist"),
             initial = playlist.name,
-            confirmLabel = "Rename",
+            confirmLabel = Loc.t("Rename"),
             onDismiss = { renameTarget = null },
             onConfirm = { name -> onRenamePlaylist(playlist.id, name) },
         )
@@ -529,7 +582,7 @@ internal fun YouTubeImportProgressDialog(
     val progress = state.progress
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Importing YouTube playlist") },
+        title = { Text(Loc.t("Importing YouTube playlist")) },
         text = {
             Column {
                 Text(
@@ -570,7 +623,7 @@ internal fun YouTubeImportProgressDialog(
                         )
                         state.etaSeconds?.let { eta ->
                             Text(
-                                text = "About ${formatDuration(eta * 1000L)} left",
+                                text = Loc.f("About %s left", formatDuration(eta * 1000L)),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.textSecondary,
                             )
@@ -591,21 +644,21 @@ internal fun YouTubeImportProgressDialog(
                 if (item != null && total != null && total > 0) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Song $item of $total",
+                        text = Loc.f("Song %d of %d", item, total),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Keep Floral open until the import finishes.",
+                    text = Loc.t("Keep Floral open until the import finishes."),
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textTertiary,
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCancel) { Text(Loc.t("Cancel")) }
         },
     )
 }
@@ -617,7 +670,7 @@ internal fun YouTubeImportErrorDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("YouTube import failed") },
+        title = { Text(Loc.t("YouTube import failed")) },
         text = {
             Text(
                 text = message,
@@ -626,7 +679,7 @@ internal fun YouTubeImportErrorDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("OK") }
+            TextButton(onClick = onDismiss) { Text(Loc.t("OK")) }
         },
     )
 }
@@ -651,7 +704,7 @@ internal fun YouTubeImportNotice(
                 StepIrisSpinner(size = 16.dp, color = palette.accent)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "YouTube import · ${state.status}",
+                    text = Loc.f("YouTube import · %s", state.status),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textPrimary,
                     maxLines = 1,
@@ -662,7 +715,7 @@ internal fun YouTubeImportNotice(
                     text = if (state.progress != null) {
                         "${(state.progress * 100).roundToInt().coerceIn(0, 100)}%"
                     } else {
-                        "View"
+                        Loc.t("View")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.accent,
@@ -724,7 +777,7 @@ private fun LibraryHeader(
             }
             Spacer(Modifier.width(9.dp))
             Text(
-                text = "FLORAL LIBRARY",
+                text = Loc.t("FLORAL LIBRARY"),
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.accent,
                 modifier = Modifier.weight(1f),
@@ -732,7 +785,7 @@ private fun LibraryHeader(
             Box {
                 FloralIconButton(
                     icon = Icons.Rounded.Add,
-                    contentDescription = "Import music",
+                    contentDescription = Loc.t("Import music"),
                     onClick = { plusMenuOpen = true },
                     tint = palette.textPrimary,
                     size = 44.dp,
@@ -743,7 +796,7 @@ private fun LibraryHeader(
                     onDismissRequest = { plusMenuOpen = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Import music") },
+                        text = { Text(Loc.t("Import music")) },
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         onClick = {
                             plusMenuOpen = false
@@ -754,9 +807,9 @@ private fun LibraryHeader(
                         text = {
                             Text(
                                 if (youtubeImportRunning) {
-                                    "YouTube import in progress…"
+                                    Loc.t("YouTube import in progress…")
                                 } else {
-                                    "Import YouTube playlist"
+                                    Loc.t("Import YouTube playlist")
                                 },
                             )
                         },
@@ -776,7 +829,7 @@ private fun LibraryHeader(
             }
             FloralIconButton(
                 icon = Icons.Rounded.Search,
-                contentDescription = "Search library",
+                contentDescription = Loc.t("Search library"),
                 onClick = onOpenSearch,
                 tint = palette.textPrimary,
                 size = 44.dp,
@@ -785,7 +838,7 @@ private fun LibraryHeader(
             Box {
                 FloralIconButton(
                     icon = Icons.Rounded.MoreVert,
-                    contentDescription = "Library options",
+                    contentDescription = Loc.t("Library options"),
                     onClick = { menuOpen = true },
                     tint = palette.textPrimary,
                     size = 44.dp,
@@ -796,7 +849,7 @@ private fun LibraryHeader(
                     onDismissRequest = { menuOpen = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Rescan library") },
+                        text = { Text(Loc.t("Rescan library")) },
                         leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -804,7 +857,7 @@ private fun LibraryHeader(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (detectingSongs) "Detecting songs…" else "Detect all songs") },
+                        text = { Text(if (detectingSongs) Loc.t("Detecting songs…") else Loc.t("Detect all songs")) },
                         leadingIcon = {
                             if (detectingSongs) StepIrisSpinner(size = 18.dp, color = floralColors.accent)
                             else Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
@@ -820,14 +873,14 @@ private fun LibraryHeader(
 
         Spacer(Modifier.height(4.dp))
         Text(
-            text = if (userName.isNullOrBlank()) "Your music" else "Hi, $userName",
+            text = if (userName.isNullOrBlank()) Loc.t("Your music") else Loc.f("Hi, %s", userName.orEmpty()),
             style = MaterialTheme.typography.headlineLarge,
             color = palette.textPrimary,
         )
         Spacer(Modifier.height(6.dp))
         val summary = when {
-            library.isLoading && library.tracks.isEmpty() -> "Gathering your music…"
-            library.tracks.isEmpty() -> "No music yet"
+            library.isLoading && library.tracks.isEmpty() -> Loc.t("Gathering your music…")
+            library.tracks.isEmpty() -> Loc.t("No music yet")
             else -> songSummary(library.tracks)
         }
         Text(
@@ -885,7 +938,7 @@ private fun LibrarySearchHeader(
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "Search songs, artists, albums",
+                            text = Loc.t("Search songs, artists, albums, files"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = palette.textSecondary,
                             maxLines = 1,
@@ -898,7 +951,7 @@ private fun LibrarySearchHeader(
         )
         FloralIconButton(
             icon = Icons.Rounded.Close,
-            contentDescription = "Close search",
+            contentDescription = Loc.t("Close search"),
             onClick = {
                 focusManager.clearFocus()
                 onClose()
@@ -1038,7 +1091,7 @@ private fun PlaylistRow(
 ) {
     val palette = floralColors
     val tracks = playlist.trackKeys.mapNotNull { byKey[it] }
-    val summary = if (tracks.isEmpty()) "No songs yet" else songSummary(tracks)
+    val summary = if (tracks.isEmpty()) Loc.t("No songs yet") else songSummary(tracks)
     Surface(
         onClick = onOpen,
         shape = RoundedCornerShape(20.dp),
@@ -1117,7 +1170,7 @@ private fun PlaylistDetailHeader(
         ) {
             FloralIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to playlists",
+                contentDescription = Loc.t("Back to playlists"),
                 onClick = onBack,
                 tint = palette.textPrimary,
                 size = 44.dp,
@@ -1133,7 +1186,7 @@ private fun PlaylistDetailHeader(
             Box {
                 FloralIconButton(
                     icon = Icons.Rounded.MoreVert,
-                    contentDescription = "Playlist options",
+                    contentDescription = Loc.t("Playlist options"),
                     onClick = { menuOpen = true },
                     tint = palette.textPrimary,
                     size = 44.dp,
@@ -1144,7 +1197,7 @@ private fun PlaylistDetailHeader(
                     onDismissRequest = { menuOpen = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Rename playlist") },
+                        text = { Text(Loc.t("Rename playlist")) },
                         leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -1152,7 +1205,7 @@ private fun PlaylistDetailHeader(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete playlist") },
+                        text = { Text(Loc.t("Delete playlist")) },
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -1169,7 +1222,7 @@ private fun PlaylistDetailHeader(
             color = palette.textPrimary,
         )
         Spacer(Modifier.height(6.dp))
-        val summary = if (tracks.isEmpty()) "No songs yet" else songSummary(tracks)
+        val summary = if (tracks.isEmpty()) Loc.t("No songs yet") else songSummary(tracks)
         Text(
             text = summary,
             style = MaterialTheme.typography.bodyMedium,
@@ -1194,7 +1247,7 @@ private fun PlaylistDetailHeader(
                     modifier = Modifier.size(19.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Play all", style = MaterialTheme.typography.labelLarge)
+                Text(Loc.t("Play all"), style = MaterialTheme.typography.labelLarge)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1230,7 +1283,7 @@ private fun TrackRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(rowColor)
-            .clickable(role = Role.Button, onClickLabel = "Play ${track.title}", onClick = onPlay)
+            .clickable(role = Role.Button, onClickLabel = Loc.f("Play %s", track.title), onClick = onPlay)
             .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1271,15 +1324,11 @@ private fun TrackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (isFavorite) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = "Favorite",
-                        tint = palette.heart,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
+                TrackBadges(
+                    track = track,
+                    isFavorite = isFavorite,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
             }
             Spacer(Modifier.height(3.dp))
             val subtitle = if (track.album.isNotBlank()) {
@@ -1304,7 +1353,7 @@ private fun TrackRow(
         Box {
             FloralIconButton(
                 icon = Icons.Rounded.MoreVert,
-                contentDescription = "Options for ${track.title}",
+                contentDescription = Loc.f("Options for %s", track.title),
                 onClick = { menuOpen = true },
                 tint = palette.textSecondary,
                 size = 42.dp,
@@ -1315,7 +1364,7 @@ private fun TrackRow(
                 onDismissRequest = { menuOpen = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Play next") },
+                    text = { Text(Loc.t("Play next")) },
                     leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1323,7 +1372,7 @@ private fun TrackRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Add to queue") },
+                    text = { Text(Loc.t("Add to queue")) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1331,7 +1380,7 @@ private fun TrackRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Add to playlist") },
+                    text = { Text(Loc.t("Add to playlist")) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1340,7 +1389,7 @@ private fun TrackRow(
                 )
                 if (onRemoveFromPlaylist != null) {
                     DropdownMenuItem(
-                        text = { Text("Remove from playlist") },
+                        text = { Text(Loc.t("Remove from playlist")) },
                         leadingIcon = { Icon(Icons.Rounded.PlaylistRemove, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -1349,7 +1398,7 @@ private fun TrackRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text(if (track.hasCustomArtwork) "Change artwork" else "Set artwork") },
+                    text = { Text(if (track.hasCustomArtwork) Loc.t("Change artwork") else Loc.t("Set artwork")) },
                     leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1357,7 +1406,7 @@ private fun TrackRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Detect song info") },
+                    text = { Text(Loc.t("Detect song info")) },
                     leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1365,7 +1414,7 @@ private fun TrackRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text(if (isFavorite) "Remove from favorites" else "Add to favorites") },
+                    text = { Text(if (isFavorite) Loc.t("Remove from favorites") else Loc.t("Add to favorites")) },
                     leadingIcon = {
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -1410,14 +1459,14 @@ private fun EmptyLibraryState(
         }
         Spacer(Modifier.height(22.dp))
         Text(
-            text = "Your library is quiet",
+            text = Loc.t("Your library is quiet"),
             style = MaterialTheme.typography.headlineMedium,
             color = palette.textPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Import Opus, MP3 or WAV files. Floral copies them into its own music folder and packs lyrics and artwork beside each song.",
+            text = Loc.t("Import Opus, MP3 or WAV files. Floral copies them into its own music folder and packs lyrics and artwork beside each song."),
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary,
             textAlign = TextAlign.Center,
@@ -1430,9 +1479,9 @@ private fun EmptyLibraryState(
             color = palette.accent,
         )
         Spacer(Modifier.height(22.dp))
-        PrimaryActionButton(text = "Import music", onClick = onImportMusic)
+        PrimaryActionButton(text = Loc.t("Import music"), onClick = onImportMusic)
         Spacer(Modifier.height(8.dp))
-        SecondaryActionButton(text = "Rescan library", onClick = onRescan)
+        SecondaryActionButton(text = Loc.t("Rescan library"), onClick = onRescan)
     }
 }
 
@@ -1462,21 +1511,21 @@ private fun EmptyPlaylistsState(onCreate: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            text = "No playlists yet",
+            text = Loc.t("No playlists yet"),
             style = MaterialTheme.typography.headlineMedium,
             color = palette.textPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Make a playlist, then add songs from any track menu.",
+            text = Loc.t("Make a playlist, then add songs from any track menu."),
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 18.dp),
         )
         Spacer(Modifier.height(22.dp))
-        PrimaryActionButton(text = "New playlist", onClick = onCreate)
+        PrimaryActionButton(text = Loc.t("New playlist"), onClick = onCreate)
     }
 }
 
@@ -1506,14 +1555,14 @@ private fun EmptyPlaylistDetailState(playlistName: String) {
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            text = "No songs yet",
+            text = Loc.t("No songs yet"),
             style = MaterialTheme.typography.titleLarge,
             color = palette.textPrimary,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Open All and use a song’s menu to add it to “$playlistName”.",
+            text = Loc.f("Open All and use a song’s menu to add it to “%s”.", playlistName),
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary,
             textAlign = TextAlign.Center,
@@ -1553,7 +1602,7 @@ private fun NoResultsState(
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            text = if (searching) "No matches for “${query.trim()}”" else "No favorites yet",
+            text = if (searching) Loc.f("No matches for “%s”", query.trim()) else Loc.t("No favorites yet"),
             style = MaterialTheme.typography.titleLarge,
             color = palette.textPrimary,
             textAlign = TextAlign.Center,
@@ -1561,9 +1610,9 @@ private fun NoResultsState(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (searching) {
-                "Try a song title, artist or album."
+                Loc.t("Try a song title, artist, album or file name.")
             } else {
-                "Use the heart on Now Playing or a track’s menu to save a favorite here."
+                Loc.t("Use the heart on Now Playing or a track’s menu to save a favorite here.")
             },
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary,
@@ -1572,9 +1621,9 @@ private fun NoResultsState(
         )
         Spacer(Modifier.height(20.dp))
         if (searching) {
-            PrimaryActionButton(text = "Clear search", onClick = onClearSearch)
+            PrimaryActionButton(text = Loc.t("Clear search"), onClick = onClearSearch)
         } else if (favoritesOnly) {
-            PrimaryActionButton(text = "Show all songs", onClick = onShowAll)
+            PrimaryActionButton(text = Loc.t("Show all songs"), onClick = onShowAll)
         }
     }
 }
@@ -1687,7 +1736,7 @@ private fun PlaylistNameDialog(
                         name = it
                         error = null
                     },
-                    placeholder = "Playlist name",
+                    placeholder = Loc.t("Playlist name"),
                 )
                 error?.let {
                     Spacer(Modifier.height(8.dp))
@@ -1702,7 +1751,7 @@ private fun PlaylistNameDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (onConfirm(name)) onDismiss() else error = "Use a new name that is not empty."
+                    if (onConfirm(name)) onDismiss() else error = Loc.t("Use a new name that is not empty.")
                 },
                 enabled = name.isNotBlank(),
                 colors = ButtonDefaults.textButtonColors(
@@ -1718,7 +1767,7 @@ private fun PlaylistNameDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
             ) {
-                Text("Cancel")
+                Text(Loc.t("Cancel"))
             }
         },
     )
@@ -1739,14 +1788,14 @@ private fun DeletePlaylistDialog(
         textContentColor = palette.textPrimary,
         title = {
             Text(
-                text = "Delete playlist?",
+                text = Loc.t("Delete playlist?"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.textPrimary,
             )
         },
         text = {
             Text(
-                text = "“${playlist.name}” will be removed. Your song files stay in the library.",
+                text = Loc.f("“%s” will be removed. Your song files stay in the library.", playlist.name),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
             )
@@ -1756,7 +1805,7 @@ private fun DeletePlaylistDialog(
                 onClick = onConfirm,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette.heart),
             ) {
-                Text("Delete", fontWeight = FontWeight.SemiBold)
+                Text(Loc.t("Delete"), fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -1764,7 +1813,7 @@ private fun DeletePlaylistDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
             ) {
-                Text("Cancel")
+                Text(Loc.t("Cancel"))
             }
         },
     )
@@ -1790,7 +1839,7 @@ private fun AddToPlaylistDialog(
         textContentColor = palette.textPrimary,
         title = {
             Text(
-                text = "Add to playlist",
+                text = Loc.t("Add to playlist"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.textPrimary,
             )
@@ -1798,14 +1847,14 @@ private fun AddToPlaylistDialog(
         text = {
             Column {
                 Text(
-                    text = "Choose a playlist for “${track.title}”.",
+                    text = Loc.f("Choose a playlist for “%s”.", track.title),
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
                 Spacer(Modifier.height(12.dp))
                 if (playlists.isEmpty()) {
                     Text(
-                        text = "No playlists yet. Make one below.",
+                        text = Loc.t("No playlists yet. Make one below."),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary,
                     )
@@ -1842,7 +1891,7 @@ private fun AddToPlaylistDialog(
                                     )
                                     val count = playlist.trackKeys.size
                                     Text(
-                                        text = if (count == 1) "1 song" else "$count songs",
+                                        text = if (count == 1) Loc.t("1 song") else Loc.f("%d songs", count),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.textSecondary,
                                     )
@@ -1860,7 +1909,7 @@ private fun AddToPlaylistDialog(
                         name = it
                         error = null
                     },
-                    placeholder = "New playlist name",
+                    placeholder = Loc.t("New playlist name"),
                 )
                 error?.let {
                     Spacer(Modifier.height(8.dp))
@@ -1877,7 +1926,7 @@ private fun AddToPlaylistDialog(
                         if (onCreateAndSelect(name)) {
                             onDismiss()
                         } else {
-                            error = "Use a new name that is not empty."
+                            error = Loc.t("Use a new name that is not empty.")
                         }
                     },
                     enabled = canCreate,
@@ -1895,7 +1944,7 @@ private fun AddToPlaylistDialog(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Create playlist and add", style = MaterialTheme.typography.labelLarge)
+                        Text(Loc.t("Create playlist and add"), style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -1906,7 +1955,7 @@ private fun AddToPlaylistDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
             ) {
-                Text("Cancel")
+                Text(Loc.t("Cancel"))
             }
         },
     )

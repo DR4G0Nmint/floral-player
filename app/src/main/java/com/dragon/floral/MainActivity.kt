@@ -1,5 +1,6 @@
 package com.dragon.floral
 
+import com.dragon.floral.data.Loc
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         applyFullscreen()
+        Loc.init(this)
 
         // Hand over to the Compose mask splash right away: the system splash
         // must not fade the logo; the flower mask does the reveal.
@@ -45,9 +47,10 @@ class MainActivity : ComponentActivity() {
             splashView.remove()
         }
 
-        // Check for updates in the background.
+        // Check for updates in the background. This never downloads or
+        // installs anything; it only offers the update on Home and Settings.
         lifecycleScope.launch(Dispatchers.IO) {
-            UpdateManager.checkAndUpdate(this@MainActivity)
+            UpdateManager.checkForUpdate(this@MainActivity)
         }
 
         setContent {

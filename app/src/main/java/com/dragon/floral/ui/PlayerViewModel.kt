@@ -1,5 +1,7 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.AppLanguage
+import com.dragon.floral.data.Loc
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,8 +14,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import com.dragon.floral.data.AcoustIdClient
+import com.dragon.floral.data.AodBrightnessMode
 import com.dragon.floral.data.AppPreferences
 import com.dragon.floral.data.ArtworkLoader
+import com.dragon.floral.data.OpusTagEditor
 import com.dragon.floral.data.LibraryRepository
 import com.dragon.floral.data.PcMirrorAgent
 import com.dragon.floral.data.LrclibClient
@@ -109,7 +113,7 @@ sealed interface YouTubeImportState {
         val item: Int? = null,
         val totalItems: Int? = null,
         val etaSeconds: Long? = null,
-        val status: String = "Starting…",
+        val status: String = Loc.t("Starting…"),
         val currentName: String = "",
     ) : YouTubeImportState
 
@@ -159,6 +163,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _detectingSongs = MutableStateFlow(false)
     val detectingSongs: StateFlow<Boolean> = _detectingSongs.asStateFlow()
 
+    private val _playCounts = MutableStateFlow(prefs.playCounts())
+    val playCounts: StateFlow<Map<String, Long>> = _playCounts.asStateFlow()
+
+    private val _lastPlayed = MutableStateFlow(prefs.lastPlayed())
+    val lastPlayed: StateFlow<Map<String, Long>> = _lastPlayed.asStateFlow()
+
+    private val _aodBrightnessMode = MutableStateFlow(prefs.aodBrightnessMode())
+    val aodBrightnessMode: StateFlow<AodBrightnessMode> = _aodBrightnessMode.asStateFlow()
+
+    private val _hapticsEnabled = MutableStateFlow(prefs.hapticsEnabled())
+    val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
+
+    private val _tutorialSeen = MutableStateFlow(prefs.tutorialSeen())
+    val tutorialSeen: StateFlow<Boolean> = _tutorialSeen.asStateFlow()
+
+    private val _language = MutableStateFlow(prefs.language())
+    val language: StateFlow<AppLanguage> = _language.asStateFlow()
+
+    private val _lyricsOffset = MutableStateFlow(0L)
+    val lyricsOffset: StateFlow<Long> = _lyricsOffset.asStateFlow()
+
+    val autoPauseAfterTrack: StateFlow<Boolean> = controller.pauseAfterCurrent
+
     private var youtubeJob: Job? = null
     private var youtubeProcessId: String? = null
     private val youtubeLastError = AtomicReference<String?>(null)
@@ -182,8 +209,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         tracks.firstOrNull { it.key == id } ?: Track(
             key = id,
             uri = Uri.EMPTY,
-            title = key.title ?: "Untitled",
-            artist = key.artist ?: "Unknown artist",
+            title = key.title ?: Loc.t("Untitled"),
+            artist = key.artist ?: Loc.t("Unknown artist"),
             album = key.album.orEmpty(),
             durationMs = key.durationMs,
         )
@@ -210,6 +237,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var sleepJob: Job? = null
     private var prefetchJob: Job? = null
     private var hasRestored = false
+    private var countedTrackId: String? = null
 
     init {
         PcMirrorAgent.ensureStarted(appContext)
@@ -220,19 +248,36 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        // Listening history: count each song once when it starts playing.
+        viewModelScope.launch {
+            playback.map { it.currentId to it.isPlaying }.distinctUntilChanged().collect { (id, playing) ->
+                if (id == null) {
+                    countedTrackId = null
+                } else if (playing && countedTrackId != id) {
+                    countedTrackId = id
+                    withContext(Dispatchers.IO) { prefs.recordPlay(id) }
+                    _playCounts.value = prefs.playCounts()
+                    _lastPlayed.value = prefs.lastPlayed()
+                }
+            }
+        }
+
         viewModelScope.launch {
             val idFlow = playback.map { it.currentId }.distinctUntilChanged()
             val libraryFlow = _library.map { it.tracks }.distinctUntilChanged()
             combine(idFlow, libraryFlow) { id, tracks -> id to tracks }.collectLatest { (id, tracks) ->
                 if (id == null) {
                     _lyrics.value = LyricsUiState.Idle
+                    _lyricsOffset.value = 0L
                     return@collectLatest
                 }
                 val track = tracks.firstOrNull { it.key == id }
                 if (track == null) {
                     _lyrics.value = LyricsUiState.Empty
+                    _lyricsOffset.value = prefs.lyricsOffsetMs(id)
                     return@collectLatest
                 }
+                _lyricsOffset.value = prefs.lyricsOffsetMs(track.key)
                 _lyrics.value = LyricsUiState.Loading
                 _lyrics.value = toLyricsState(lyricsRepository.load(track))
             }
@@ -292,7 +337,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.onFailure {
                 _library.update { it.copy(isLoading = false, loadedOnce = true) }
-                notify("The music library could not be read. Try again.")
+                notify(Loc.t("The music library could not be read. Try again."))
             }
         }
         scanJob = job
@@ -306,7 +351,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { repository.importUris(uris) }.getOrNull()
             }
             refreshLibrary().join()
-            notify(result?.summary() ?: "The files could not be imported.")
+            notify(result?.summary() ?: Loc.t("The files could not be imported."))
         }
     }
 
@@ -314,14 +359,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return
         if (youtubeJob?.isActive == true) {
-            notify("A YouTube import is already running.")
+            notify(Loc.t("A YouTube import is already running."))
             return
         }
         val before = _library.value.tracks.map { it.key }.toSet()
         val processId = "floral-ytdlp-${System.nanoTime()}"
         youtubeProcessId = processId
         youtubeLastError.set(null)
-        _youtubeImport.value = YouTubeImportState.Running(status = "Preparing YouTube downloader…")
+        _youtubeImport.value = YouTubeImportState.Running(status = Loc.t("Preparing YouTube downloader…"))
         youtubeJob = viewModelScope.launch {
             var failure: String? = null
             var added = 0
@@ -347,13 +392,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val leftoverError = youtubeLastError.get()
             if (added > 0) {
                 val base = if (added == 1) {
-                    "Added 1 song from YouTube"
+                    Loc.t("Added 1 song from YouTube")
                 } else {
-                    "Added $added songs from YouTube"
+                    Loc.f("Added %d songs from YouTube", added)
                 }
                 notify(
                     if (failure != null || !leftoverError.isNullOrBlank()) {
-                        "$base. Some items could not be downloaded."
+                        Loc.f("%s. Some items could not be downloaded.", base)
                     } else {
                         base
                     },
@@ -365,7 +410,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _youtubeImport.value = YouTubeImportState.Failed(error)
                 return@launch
             }
-            notify("YouTube import finished. No new songs were added.")
+            notify(Loc.t("YouTube import finished. No new songs were added."))
         }
     }
 
@@ -394,6 +439,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         updateYoutubeDownloader()
         val dir = repository.libraryDir
         val request = YoutubeDLRequest(url).apply {
+            // Download only the audio stream and keep it as Opus.
+            addOption("-f", "bestaudio/best")
             addOption("-x")
             addOption("--audio-format", "opus")
             addOption("--audio-quality", "0")
@@ -421,7 +468,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     publishYoutubeProgress(
                         progress = 0f,
                         etaSeconds = null,
-                        status = if (total > 0) "Song $item of $total" else clean,
+                        status = if (total > 0) Loc.f("Song %d of %d", item, total) else clean,
                         item = item,
                         total = total,
                         name = "",
@@ -433,7 +480,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     publishYoutubeProgress(
                         progress = null,
                         etaSeconds = null,
-                        status = if (total > 0) "Song $item of $total" else "Downloading…",
+                        status = if (total > 0) Loc.f("Song %d of %d", item, total) else Loc.t("Downloading…"),
                         item = item,
                         total = total,
                         name = currentName,
@@ -444,7 +491,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     publishYoutubeProgress(
                         progress = null,
                         etaSeconds = null,
-                        status = "Already in your library",
+                        status = Loc.t("Already in your library"),
                         item = item,
                         total = total,
                         name = currentName,
@@ -455,7 +502,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     publishYoutubeProgress(
                         progress = null,
                         etaSeconds = null,
-                        status = "Converting to Opus…",
+                        status = Loc.t("Converting to Opus…"),
                         item = item,
                         total = total,
                         name = currentName,
@@ -476,7 +523,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     publishYoutubeProgress(
                         progress = overall.coerceIn(0f, 1f),
                         etaSeconds = eta.takeIf { it > 0L },
-                        status = if (total > 0 && item > 0) "Song $item of $total" else "Downloading…",
+                        status = if (total > 0 && item > 0) Loc.f("Song %d of %d", item, total) else Loc.t("Downloading…"),
                         item = item,
                         total = total,
                         name = currentName,
@@ -486,7 +533,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (response.exitCode != 0) {
             throw IllegalStateException(
-                youtubeLastError.get() ?: "The YouTube downloader stopped with code ${response.exitCode}.",
+                youtubeLastError.get() ?: Loc.f("The YouTube downloader stopped with code %d.", response.exitCode),
             )
         }
     }
@@ -505,7 +552,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 Log.i(TAG, "yt-dlp update skipped (recent)")
                 return
             }
-            publishYoutubeStatus("Updating YouTube support…")
+            publishYoutubeStatus(Loc.t("Updating YouTube support…"))
             val status = YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
             prefs.setLastYtdlpUpdateMs(now)
             val version = runCatching { YoutubeDL.getInstance().version(appContext) }.getOrNull()
@@ -513,7 +560,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }.onFailure { error ->
             Log.w(TAG, "yt-dlp update skipped: ${error.message}")
         }
-        publishYoutubeStatus("Preparing download…")
+        publishYoutubeStatus(Loc.t("Preparing download…"))
     }
 
     /** Updates yt-dlp in the background so the import dialog never waits. */
@@ -573,8 +620,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .toList()
         val line = lines.firstOrNull { it.startsWith("ERROR:") }
             ?: lines.firstOrNull()
-            ?: "YouTube import failed."
-        return stripAnsi(line).removePrefix("ERROR:").trim().take(400).ifBlank { "YouTube import failed." }
+            ?: Loc.t("YouTube import failed.")
+        return stripAnsi(line).removePrefix("ERROR:").trim().take(400).ifBlank { Loc.t("YouTube import failed.") }
     }
 
     private fun stripAnsi(text: String): String = ANSI_REGEX.replace(text, "").replace("\r", " ")
@@ -585,6 +632,82 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         prefs.saveUserName(clean)
         _userName.value = clean
         return true
+    }
+
+    fun setLyricsOffset(offsetMs: Long) {
+        val key = currentTrack.value?.key ?: return
+        val clamped = offsetMs.coerceIn(-10_000L, 10_000L)
+        prefs.setLyricsOffsetMs(key, clamped)
+        _lyricsOffset.value = clamped
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        setLyricsOffset(_lyricsOffset.value + deltaMs)
+    }
+
+    fun resetLyricsOffset() {
+        setLyricsOffset(0L)
+    }
+
+    fun setAutoPauseAfterTrack(enabled: Boolean) {
+        controller.setPauseAfterCurrent(enabled)
+    }
+
+    fun setAodBrightnessMode(mode: AodBrightnessMode) {
+        prefs.setAodBrightnessMode(mode)
+        _aodBrightnessMode.value = mode
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        prefs.setHapticsEnabled(enabled)
+        _hapticsEnabled.value = enabled
+    }
+
+    fun markTutorialSeen() {
+        prefs.setTutorialSeen()
+        _tutorialSeen.value = true
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        _language.value = language
+        Loc.setLanguage(appContext, language)
+    }
+
+    fun clearHistory() {
+        prefs.clearHistory()
+        _playCounts.value = emptyMap()
+        _lastPlayed.value = emptyMap()
+        notify(Loc.t("Listening history cleared"))
+    }
+
+    /** Saves edited song info to the song pack and embeds it in the Opus file. */
+    fun editTrackMetadata(track: Track, title: String, artist: String, album: String) {
+        val cleanTitle = title.trim().ifBlank { return }
+        val cleanArtist = artist.trim()
+        val cleanAlbum = album.trim()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                val audio = track.directPath?.let(::File)?.takeIf { it.isFile }
+                if (audio == null) return@withContext false
+                runCatching {
+                    TrackPackage.writeMeta(audio, cleanTitle, cleanArtist.ifBlank { null }, cleanAlbum.ifBlank { null })
+                    OpusTagEditor.writeTags(
+                        audio,
+                        title = cleanTitle,
+                        artist = cleanArtist.ifBlank { null },
+                        album = cleanAlbum.ifBlank { null },
+                    )
+                    true
+                }.getOrDefault(false)
+            }
+            if (!saved) {
+                notify(Loc.t("The song info could not be saved."))
+                return@launch
+            }
+            refreshLibrary().join()
+            controller.refreshMetadataForTrack(track.key)
+            notify(Loc.f("Saved song info for “%s”", cleanTitle))
+        }
     }
 
     fun toggleFavorite(key: String) {
@@ -598,7 +721,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (current.any { it.name.equals(clean, ignoreCase = true) }) return false
         val playlist = Playlist(id = UUID.randomUUID().toString(), name = clean)
         persistPlaylists(current + playlist)
-        notify("Playlist “$clean” created")
+        notify(Loc.f("Playlist “%s” created", clean))
         return true
     }
 
@@ -613,7 +736,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             trackKeys = listOf(track.key),
         )
         persistPlaylists(current + playlist)
-        notify("“${track.title}” added to new playlist “$clean”")
+        notify(Loc.f("“%s” added to new playlist “%s”", track.title, clean))
         return true
     }
 
@@ -625,7 +748,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (current.any { it.id != id && it.name.equals(clean, ignoreCase = true) }) return false
         if (target.name == clean) return true
         persistPlaylists(current.map { if (it.id == id) it.copy(name = clean) else it })
-        notify("Playlist renamed to “$clean”")
+        notify(Loc.f("Playlist renamed to “%s”", clean))
         return true
     }
 
@@ -633,14 +756,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val current = _playlists.value
         val target = current.firstOrNull { it.id == id } ?: return
         persistPlaylists(current.filterNot { it.id == id })
-        notify("Playlist “${target.name}” deleted")
+        notify(Loc.f("Playlist “%s” deleted", target.name))
     }
 
     fun addToPlaylist(playlistId: String, track: Track) {
         val current = _playlists.value
         val playlist = current.firstOrNull { it.id == playlistId } ?: return
         if (track.key in playlist.trackKeys) {
-            notify("“${track.title}” is already in “${playlist.name}”")
+            notify(Loc.f("“%s” is already in “%s”", track.title, playlist.name))
             return
         }
         persistPlaylists(
@@ -648,7 +771,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (it.id == playlistId) it.copy(trackKeys = it.trackKeys + track.key) else it
             },
         )
-        notify("“${track.title}” added to “${playlist.name}”")
+        notify(Loc.f("“%s” added to “%s”", track.title, playlist.name))
     }
 
     fun removeFromPlaylist(playlistId: String, trackKey: String) {
@@ -659,7 +782,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (it.id == playlistId) it.copy(trackKeys = it.trackKeys - trackKey) else it
             },
         )
-        notify("Removed from “${playlist.name}”")
+        notify(Loc.f("Removed from “%s”", playlist.name))
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int) {
@@ -692,11 +815,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val item = controller.prepareMediaItem(track)
             when (controller.playNext(item)) {
-                QueueAction.ADDED -> notify("“${track.title}” plays next")
-                QueueAction.MOVED_NEXT -> notify("“${track.title}” moved to play next")
-                QueueAction.ALREADY_PLAYING -> notify("“${track.title}” is already playing")
-                QueueAction.ALREADY_QUEUED -> notify("“${track.title}” is already queued")
-                QueueAction.UNAVAILABLE -> notify("The player is not ready yet")
+                QueueAction.ADDED -> notify(Loc.f("“%s” plays next", track.title))
+                QueueAction.MOVED_NEXT -> notify(Loc.f("“%s” moved to play next", track.title))
+                QueueAction.ALREADY_PLAYING -> notify(Loc.f("“%s” is already playing", track.title))
+                QueueAction.ALREADY_QUEUED -> notify(Loc.f("“%s” is already queued", track.title))
+                QueueAction.UNAVAILABLE -> notify(Loc.t("The player is not ready yet"))
             }
         }
     }
@@ -705,11 +828,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val item = controller.prepareMediaItem(track)
             when (controller.addToQueue(item)) {
-                QueueAction.ADDED -> notify("“${track.title}” added to queue")
-                QueueAction.MOVED_NEXT -> notify("“${track.title}” added to queue")
-                QueueAction.ALREADY_PLAYING -> notify("“${track.title}” is already playing")
-                QueueAction.ALREADY_QUEUED -> notify("“${track.title}” is already in your queue")
-                QueueAction.UNAVAILABLE -> notify("The player is not ready yet")
+                QueueAction.ADDED -> notify(Loc.f("“%s” added to queue", track.title))
+                QueueAction.MOVED_NEXT -> notify(Loc.f("“%s” added to queue", track.title))
+                QueueAction.ALREADY_PLAYING -> notify(Loc.f("“%s” is already playing", track.title))
+                QueueAction.ALREADY_QUEUED -> notify(Loc.f("“%s” is already in your queue", track.title))
+                QueueAction.UNAVAILABLE -> notify(Loc.t("The player is not ready yet"))
             }
         }
     }
@@ -721,11 +844,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val saved = lyricsRepository.save(track, raw)
             if (!saved) {
-                notify("Lyrics could not be saved.")
+                notify(Loc.t("Lyrics could not be saved."))
                 return@launch
             }
             reloadLibraryAndLyrics(track.key)
-            notify("Lyrics saved with “${track.title}”")
+            notify(Loc.f("Lyrics saved with “%s”", track.title))
         }
     }
 
@@ -734,7 +857,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             lyricsRepository.deleteSaved(track)
             reloadLibraryAndLyrics(track.key)
-            notify("Lyrics removed from the song pack")
+            notify(Loc.t("Lyrics removed from the song pack"))
         }
     }
 
@@ -743,15 +866,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) { readTextLimited(uri, 2 * 1024 * 1024) }
             if (text == null) {
-                notify("The LRC file could not be read.")
+                notify(Loc.t("The LRC file could not be read."))
                 return@launch
             }
             if (!lyricsRepository.save(track, text)) {
-                notify("That file has no usable lyrics.")
+                notify(Loc.t("That file has no usable lyrics."))
                 return@launch
             }
             reloadLibraryAndLyrics(track.key)
-            notify("LRC lyrics saved with “${track.title}”")
+            notify(Loc.f("LRC lyrics saved with “%s”", track.title))
         }
     }
 
@@ -783,20 +906,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                             reloadLibraryAndLyrics(track.key)
                             val renamed = track.title != startTrack.title || track.artist != startTrack.artist
                             val savedMessage = if (result.synced) {
-                                "Synced lyrics fetched and saved with “${track.title}”"
+                                Loc.f("Synced lyrics fetched and saved with “%s”", track.title)
                             } else {
-                                "Lyrics fetched and saved with “${track.title}”"
+                                Loc.f("Lyrics fetched and saved with “%s”", track.title)
                             }
                             notify(
-                                if (renamed) "Recognized as “${track.title}” by ${track.artist} · $savedMessage"
+                                if (renamed) Loc.f("Recognized as “%s” by %s · %s", track.title, track.artist, savedMessage)
                                 else savedMessage,
                             )
                         } else {
-                            notify("The fetched lyrics could not be saved.")
+                            notify(Loc.t("The fetched lyrics could not be saved."))
                         }
                     }
 
-                    OnlineLyricsResult.NotFound -> notify("No lyrics found online for “${track.title}”.")
+                    OnlineLyricsResult.NotFound -> notify(Loc.f("No lyrics found online for “%s”.", track.title))
                     is OnlineLyricsResult.Error -> notify(result.message)
                 }
             } finally {
@@ -813,9 +936,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 updated.artist != track.artist ||
                 updated.album != track.album
             if (changed) {
-                notify("Detected: “${updated.title}” by ${updated.artist}”")
+                notify(Loc.f("Detected: “%s” by %s", updated.title, updated.artist))
             } else {
-                notify("No match found. “${track.title}” was left unchanged.")
+                notify(Loc.f("No match found. “%s” was left unchanged.", track.title))
             }
         }
     }
@@ -828,7 +951,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (_detectingSongs.value) return
         val tracks = _library.value.tracks
         if (tracks.isEmpty()) {
-            if (!auto) notify("No songs to detect.")
+            if (!auto) notify(Loc.t("No songs to detect."))
             return
         }
         if (auto) {
@@ -852,9 +975,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (changed) changedCount++
                 }
                 if (changedCount > 0) {
-                    notify("Detected song info for $changedCount of $checked songs.")
+                    notify(Loc.f("Detected song info for %d of %d songs.", changedCount, checked))
                 } else if (!auto) {
-                    notify("No new song info found.")
+                    notify(Loc.t("No new song info found."))
                 }
             } finally {
                 _detectingSongs.value = false
@@ -886,6 +1009,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 TrackPackage.writeMeta(
                     audio = audio,
+                    title = title,
+                    artist = artist,
+                    album = matchedAlbum.takeIf { it.isNotEmpty() },
+                )
+                // Embed the same info into the Opus tags when the file supports it.
+                OpusTagEditor.writeTags(
+                    file = audio,
                     title = title,
                     artist = artist,
                     album = matchedAlbum.takeIf { it.isNotEmpty() },
@@ -956,7 +1086,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val audio = track.directPath?.let(::File)
             val bytes = withContext(Dispatchers.IO) { prepareArtwork(uri) }
             if (audio == null || bytes == null) {
-                notify("The artwork could not be loaded.")
+                notify(Loc.t("The artwork could not be loaded."))
                 return@launch
             }
             val saved = withContext(Dispatchers.IO) {
@@ -966,12 +1096,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }.getOrDefault(false)
             }
             if (!saved) {
-                notify("The artwork could not be saved.")
+                notify(Loc.t("The artwork could not be saved."))
                 return@launch
             }
             refreshLibrary().join()
             controller.refreshArtworkForTrack(track.key)
-            notify("Artwork saved with “${track.title}”")
+            notify(Loc.f("Artwork saved with “%s”", track.title))
         }
     }
 
@@ -981,7 +1111,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) { runCatching { TrackPackage.removeArtwork(audio) } }
             refreshLibrary().join()
             controller.refreshArtworkForTrack(track.key)
-            notify("Custom artwork removed")
+            notify(Loc.t("Custom artwork removed"))
         }
     }
 
@@ -1002,7 +1132,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     _sleepTimer.value = null
                     if (playback.value.isPlaying) {
                         controller.togglePlayPause()
-                        notify("Sleep timer ended. Playback paused.")
+                        notify(Loc.t("Sleep timer ended. Playback paused."))
                     }
                     break
                 }

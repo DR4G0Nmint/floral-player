@@ -89,7 +89,7 @@ def main() -> int:
             raise
 
     body = {
-        "message": "Update mirror route",
+        "message": "Update config",
         "content": base64.b64encode((content + "\n").encode()).decode(),
         "branch": "main",
     }

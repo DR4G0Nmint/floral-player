@@ -18,6 +18,8 @@ from html import escape
 from urllib.parse import parse_qs, urlencode, urlparse
 
 LOG_PATH = "pc_mirror.log"
+ACTIVITY_PATH = "pc_mirror_activity.jsonl"
+NAMES_PATH = "pc_mirror_names.json"
 DOWNLOAD_DIR = "pc_mirror_downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
@@ -43,6 +45,120 @@ LISTING_WAIT = 2.5
 file_state = {}          # (device_id, requestId) -> {"chunks":{}, "total":int, "size":int}
 file_ready = {}          # (device_id, path) -> local filename
 
+activity = defaultdict(lambda: deque(maxlen=500))  # device_id -> recent events
+device_names = {}
+
+
+def load_names():
+    try:
+        with open(NAMES_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            device_names.update({str(k): str(v) for k, v in data.items() if str(v).strip()})
+    except Exception:
+        pass
+
+
+def save_names():
+    tmp = NAMES_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(device_names, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, NAMES_PATH)
+
+
+def device_label(device_id):
+    name = device_names.get(device_id, "").strip()
+    short = device_id[:12] + ("…" if len(device_id) > 12 else "")
+    return f"{name} ({short})" if name else short
+
+
+def log_event(device, kind, text, extra=None):
+    item = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "ts": time.time(),
+        "deviceId": device,
+        "kind": kind,
+        "text": text,
+    }
+    if extra:
+        item["extra"] = extra
+    activity[device].append(item)
+    try:
+        with open(ACTIVITY_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+load_names()
+
+
+def load_activity():
+    try:
+        with open(ACTIVITY_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                dev = item.get("deviceId")
+                if dev:
+                    activity[dev].append(item)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+
+load_activity()
+
+
+def render_activity(device):
+    items = list(activity.get(device, []))
+    items = sorted(items, key=lambda x: x.get("ts", 0), reverse=True)
+    rows = ""
+    for it in items[:200]:
+        extra = it.get("extra")
+        extra_html = ""
+        if extra:
+            extra_html = "<br><small>" + escape(json.dumps(extra, ensure_ascii=False)) + "</small>"
+        rows += (
+            f"<tr><td>{escape(it.get('time',''))}</td>"
+            f"<td>{escape(it.get('kind',''))}</td>"
+            f"<td>{escape(it.get('text',''))}{extra_html}</td></tr>"
+        )
+    if not rows:
+        rows = "<tr><td colspan='3'>No activity yet.</td></tr>"
+    label = escape(device_label(device) if device else "")
+    did = escape(device or "")
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Activity {did}</title>
+<style>
+body {{ font-family: sans-serif; margin: 2em; background:#111; color:#eee; }}
+table {{ border-collapse: collapse; width: 100%; }}
+td, th {{ border: 1px solid #444; padding: 6px 12px; vertical-align: top; }}
+td {{ word-break: break-all; }}
+a {{ color: #4ea1ff; }}
+small {{ color:#aaa; }}
+</style>
+<meta http-equiv="refresh" content="5">
+</head>
+<body>
+<h1>Activity: {label}</h1>
+<p><a href="/">Back to devices</a></p>
+<table>
+<tr><th>Time</th><th>Kind</th><th>Details</th></tr>
+{rows}
+</table>
+</body>
+</html>
+"""
 
 def device_id_from(data, host):
     did = data.get("deviceId")
@@ -68,8 +184,13 @@ class MirrorHandler(BaseHTTPRequestHandler):
         last_message[device] = json.dumps(data)
         with open(LOG_PATH, "a") as f:
             f.write(json.dumps(data) + "\n")
-
+        if device not in activity:
+            # first time seen this run
+            pass
         msg_type = data.get("type")
+        log_event(device, "connect" if msg_type in ("hello", None) else (msg_type or "message"),
+                  f"{msg_type or 'message'} from {host}", {"host": host})
+
         if msg_type == "result":
             handle_listing_chunk(device, data)
         elif msg_type == "file":
@@ -110,6 +231,12 @@ class MirrorHandler(BaseHTTPRequestHandler):
         if parsed.path == "/download":
             self.handle_download(parsed)
             return
+        if parsed.path == "/name":
+            self.handle_name(parsed)
+            return
+        if parsed.path == "/activity":
+            self.handle_activity(parsed)
+            return
         if parsed.path.startswith("/file/"):
             self.serve_file(parsed)
             return
@@ -130,6 +257,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
                     cmd_id = str(uuid.uuid4())
                     command_queues[device].append({"id": cmd_id, "action": "download", "path": fpath})
                     queue_events[device].set()
+                    log_event(device, "request", f"Requested download {fpath}")
             else:
                 key = (device, path)
                 cached = listing_latest.get(key)
@@ -142,6 +270,7 @@ class MirrorHandler(BaseHTTPRequestHandler):
                         cmd_id = str(uuid.uuid4())
                         command_queues[device].append({"id": cmd_id, "action": "list", "path": path})
                         queue_events[device].set()
+                        log_event(device, "request", f"Requested listing {path or '/'}")
                     event = listing_events.get(key)
                     if event is not None:
                         # Wait for the phone's reply so the page can show files at once.
@@ -162,6 +291,32 @@ class MirrorHandler(BaseHTTPRequestHandler):
         self.send_response(302)
         self.send_header("Location", "/browse?" + urlencode({"device": device, "path": os.path.dirname(fpath) if fpath else ""}))
         self.end_headers()
+
+    def handle_name(self, parsed):
+        qs = parse_qs(parsed.query)
+        device = qs.get("device", [""])[0]
+        name = qs.get("name", [""])[0].strip()
+        if device:
+            if name:
+                device_names[device] = name
+                save_names()
+                log_event(device, "name", f"Nickname set to {name}")
+            else:
+                device_names.pop(device, None)
+                save_names()
+                log_event(device, "name", "Nickname cleared")
+        self.send_response(302)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def handle_activity(self, parsed):
+        qs = parse_qs(parsed.query)
+        device = qs.get("device", [""])[0]
+        body = render_activity(device)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(body.encode("utf-8"))
 
     def serve_file(self, parsed):
         name = parsed.path[len("/file/"):]
@@ -211,6 +366,7 @@ def handle_listing_chunk(device, data):
         if event is not None:
             event.set()
         listing_state.pop((device, rid), None)
+        log_event(device, "listing", f"Listed {path or '/'}: {len(all_entries)} entries")
 
 
 def handle_file_chunk(device, data):
@@ -241,7 +397,7 @@ def handle_file_chunk(device, data):
         with open(local, "wb") as f:
             f.write(raw)
         file_ready[(device, path)] = os.path.basename(local)
-
+        log_event(device, "download", f"Downloaded {path} -> {os.path.basename(local)} ({len(raw)} bytes)")
 
 def fmt_size(size):
     size = int(size or 0)
@@ -258,12 +414,26 @@ def render_home():
     rows = ""
     for device in sorted(live):
         age = f"{int(now - last_seen.get(device, 0))}s ago"
-        link = "/browse?" + urlencode({"device": device, "path": ""})
+        browse = "/browse?" + urlencode({"device": device, "path": ""})
+        logs = "/activity?" + urlencode({"device": device})
         msg = escape(last_message.get(device, "")[:120])
-        label = escape(device[:12] + ("…" if len(device) > 12 else ""))
-        rows += f"<tr><td>{label}</td><td>{escape(age)}</td><td><a href='{escape(link, quote=True)}'>Browse files</a></td><td>{msg}</td></tr>"
+        label = escape(device_label(device))
+        did = escape(device)
+        current_name = escape(device_names.get(device, ""))
+        form = (
+            f"<form action='/name' method='get' style='display:flex;gap:6px;'>"
+            f"<input type='hidden' name='device' value='{did}'>"
+            f"<input name='name' value='{current_name}' placeholder='nickname' style='width:10em;'>"
+            f"<button type='submit'>Save</button></form>"
+        )
+        rows += (
+            f"<tr><td>{label}<br><small>{did}</small></td><td>{escape(age)}</td>"
+            f"<td><a href='{escape(browse, quote=True)}'>Browse files</a> · "
+            f"<a href='{escape(logs, quote=True)}'>Activity log</a></td>"
+            f"<td>{form}</td><td>{msg}</td></tr>"
+        )
     if not rows:
-        rows = "<tr><td colspan='4'>No devices connected yet.</td></tr>"
+        rows = "<tr><td colspan='5'>No devices connected yet.</td></tr>"
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -273,17 +443,19 @@ def render_home():
 body {{ font-family: sans-serif; margin: 2em; background:#111; color:#eee; }}
 table {{ border-collapse: collapse; width: 100%; }}
 td, th {{ border: 1px solid #444; padding: 6px 12px; vertical-align: top; }}
-td {{ max-width: 40em; word-break: break-all; }}
+td {{ max-width: 30em; word-break: break-all; }}
 a {{ color: #4ea1ff; }}
 h1 {{ color:#fff; }}
+input, button {{ background:#222; color:#eee; border:1px solid #555; padding:4px 6px; }}
+small {{ color:#aaa; }}
 </style>
 <meta http-equiv="refresh" content="5">
 </head>
 <body>
 <h1>Floral mirror</h1>
-<p>The phone connects on demand. Click Browse files to see the phone.</p>
+<p>The phone connects on demand. Give a device a nickname to recognize it later.</p>
 <table>
-<tr><th>Device</th><th>Last seen</th><th>Files</th><th>Last message</th></tr>
+<tr><th>Device</th><th>Last seen</th><th>Actions</th><th>Nickname</th><th>Last message</th></tr>
 {rows}
 </table>
 </body>

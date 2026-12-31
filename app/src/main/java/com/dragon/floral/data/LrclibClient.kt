@@ -63,7 +63,7 @@ object LrclibClient {
             // Empty or no acceptable match: let other sources try.
             OnlineLyricsResult.NotFound
         } catch (_: Exception) {
-            OnlineLyricsResult.Error("Could not reach the lyrics service. Check your internet connection and try again.")
+            OnlineLyricsResult.Error(Loc.t("Could not reach the lyrics service. Check your internet connection and try again."))
         }
     }
 

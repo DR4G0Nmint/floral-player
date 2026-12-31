@@ -1,5 +1,6 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -17,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -72,6 +74,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,9 +94,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +117,7 @@ import com.dragon.floral.data.Track
 import com.dragon.floral.data.formatDuration
 import com.dragon.floral.playback.PlaybackState
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.abs
 
 private enum class PlayerPanel { None, Lyrics, Queue }
 
@@ -124,6 +131,12 @@ fun NowPlayingScreen(
     favorites: Set<String>,
     sleepTimer: SleepTimerState?,
     fetchingLyrics: Boolean,
+    lyricsOffsetMs: Long,
+    autoPauseAfterTrack: Boolean,
+    onSetAutoPause: (Boolean) -> Unit,
+    onAdjustLyricsOffset: (Long) -> Unit,
+    onResetLyricsOffset: () -> Unit,
+    onSaveMetadata: (String, String, String) -> Unit,
     onClose: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -175,12 +188,16 @@ fun NowPlayingScreen(
         ) {
             NowPlayingTopBar(
                 sleepTimer = sleepTimer,
+                autoPauseAfterTrack = autoPauseAfterTrack,
+                track = track,
                 hasCustomArtwork = track?.hasCustomArtwork == true,
                 canSetArtwork = track != null,
                 onSetArtwork = onSetArtwork,
                 onRemoveCustomArtwork = onRemoveCustomArtwork,
                 onClose = onClose,
                 onSetSleepTimer = onSetSleepTimer,
+                onSetAutoPause = onSetAutoPause,
+                onSaveMetadata = onSaveMetadata,
             )
 
             AnimatedContent(
@@ -211,6 +228,7 @@ fun NowPlayingScreen(
                         onCycleRepeat = onCycleRepeat,
                         onToggleFavorite = onToggleFavorite,
                         onPanelChange = { panelName = it.name },
+                        onClose = onClose,
                     )
                 } else {
                     FocusedBody(
@@ -238,6 +256,9 @@ fun NowPlayingScreen(
                         onRemoveSavedLyrics = onRemoveSavedLyrics,
                         onFetchLyricsOnline = onFetchLyricsOnline,
                         onImportLrc = onImportLrc,
+                        lyricsOffsetMs = lyricsOffsetMs,
+                        onAdjustLyricsOffset = onAdjustLyricsOffset,
+                        onResetLyricsOffset = onResetLyricsOffset,
                     )
                 }
             }
@@ -248,16 +269,32 @@ fun NowPlayingScreen(
 @Composable
 private fun NowPlayingTopBar(
     sleepTimer: SleepTimerState?,
+    autoPauseAfterTrack: Boolean,
+    track: Track?,
     hasCustomArtwork: Boolean,
     canSetArtwork: Boolean,
     onSetArtwork: () -> Unit,
     onRemoveCustomArtwork: () -> Unit,
     onClose: () -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
+    onSetAutoPause: (Boolean) -> Unit,
+    onSaveMetadata: (String, String, String) -> Unit,
 ) {
     val palette = floralColors
     var timerMenuOpen by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var editInfoOpen by remember { mutableStateOf(false) }
+
+    if (editInfoOpen && track != null) {
+        MetadataEditDialog(
+            track = track,
+            onDismiss = { editInfoOpen = false },
+            onSave = { title, artist, album ->
+                editInfoOpen = false
+                onSaveMetadata(title, artist, album)
+            },
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -267,7 +304,7 @@ private fun NowPlayingTopBar(
     ) {
         FloralIconButton(
             icon = Icons.Rounded.KeyboardArrowDown,
-            contentDescription = "Close now playing",
+            contentDescription = Loc.t("Close now playing"),
             onClick = onClose,
             tint = palette.textPrimary,
             size = 44.dp,
@@ -275,7 +312,7 @@ private fun NowPlayingTopBar(
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            text = "NOW PLAYING",
+            text = Loc.t("NOW PLAYING"),
             style = MaterialTheme.typography.labelSmall,
             color = palette.textSecondary,
             modifier = Modifier.weight(1f),
@@ -283,7 +320,7 @@ private fun NowPlayingTopBar(
         Box {
             FloralIconButton(
                 icon = Icons.Rounded.Timer,
-                contentDescription = "Sleep timer",
+                contentDescription = Loc.t("Sleep timer"),
                 onClick = { timerMenuOpen = true },
                 tint = if (sleepTimer != null) palette.accent else palette.textPrimary,
                 containerColor = if (sleepTimer != null) palette.accentSoft else Color.Transparent,
@@ -299,15 +336,15 @@ private fun NowPlayingTopBar(
                         Column {
                             Text(
                                 text = if (sleepTimer != null) {
-                                    "Pauses in ${formatDuration(sleepTimer.remainingMs)}"
+                                    Loc.f("Pauses in %s", formatDuration(sleepTimer.remainingMs))
                                 } else {
-                                    "Sleep timer"
+                                    Loc.t("Sleep timer")
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = palette.textPrimary,
                             )
                             Text(
-                                text = "Stop playback after",
+                                text = Loc.t("Stop playback after"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.textSecondary,
                             )
@@ -316,15 +353,29 @@ private fun NowPlayingTopBar(
                     leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null, tint = palette.accent) },
                     onClick = { timerMenuOpen = false },
                 )
+                DropdownMenuItem(
+                    text = { Text(Loc.t("Pause after this song")) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (autoPauseAfterTrack) Icons.Rounded.Check else Icons.Rounded.Pause,
+                            contentDescription = null,
+                            tint = if (autoPauseAfterTrack) palette.accent else palette.textSecondary,
+                        )
+                    },
+                    onClick = {
+                        timerMenuOpen = false
+                        onSetAutoPause(!autoPauseAfterTrack)
+                    },
+                )
                 HorizontalDivider(color = palette.divider)
                 listOf(5, 10, 15, 30, 60).forEach { minutes ->
                     DropdownMenuItem(
-                        text = { Text("$minutes minutes") },
+                        text = { Text(Loc.f("%d minutes", minutes)) },
                         trailingIcon = if (sleepTimer?.minutes == minutes) {
                             {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
-                                    contentDescription = "Active",
+                                    contentDescription = Loc.t("Active"),
                                     tint = palette.accent,
                                 )
                             }
@@ -340,7 +391,7 @@ private fun NowPlayingTopBar(
                 if (sleepTimer != null) {
                     HorizontalDivider(color = palette.divider)
                     DropdownMenuItem(
-                        text = { Text("Turn off timer") },
+                        text = { Text(Loc.t("Turn off timer")) },
                         leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
                         onClick = {
                             timerMenuOpen = false
@@ -353,7 +404,7 @@ private fun NowPlayingTopBar(
         Box {
             FloralIconButton(
                 icon = Icons.Rounded.MoreVert,
-                contentDescription = "More options",
+                contentDescription = Loc.t("More options"),
                 onClick = { moreMenuOpen = true },
                 enabled = canSetArtwork,
                 tint = palette.textPrimary,
@@ -364,8 +415,18 @@ private fun NowPlayingTopBar(
                 expanded = moreMenuOpen,
                 onDismissRequest = { moreMenuOpen = false },
             ) {
+                if (track != null) {
+                    DropdownMenuItem(
+                        text = { Text(Loc.t("Edit song info")) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            moreMenuOpen = false
+                            editInfoOpen = true
+                        },
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text(if (hasCustomArtwork) "Change artwork" else "Set artwork") },
+                    text = { Text(if (hasCustomArtwork) Loc.t("Change artwork") else Loc.t("Set artwork")) },
                     leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
                     onClick = {
                         moreMenuOpen = false
@@ -374,7 +435,7 @@ private fun NowPlayingTopBar(
                 )
                 if (hasCustomArtwork) {
                     DropdownMenuItem(
-                        text = { Text("Remove custom artwork") },
+                        text = { Text(Loc.t("Remove custom artwork")) },
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                         onClick = {
                             moreMenuOpen = false
@@ -403,7 +464,23 @@ private fun ExpandedBody(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPanelChange: (PlayerPanel) -> Unit,
+    onClose: () -> Unit,
 ) {
+    val hapticClick = rememberHapticClick()
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 72.dp.toPx() }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragX,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "cardSwipeX",
+    )
+    val animatedDragY by animateFloatAsState(
+        targetValue = dragY,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "cardSwipeY",
+    )
     Column(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(
             modifier = Modifier
@@ -427,11 +504,52 @@ private fun ExpandedBody(
                     artworkBytes = state.artworkBytes,
                     size = artSize,
                     cornerRadius = artSize * 0.085f,
-                    modifier = Modifier.shadow(
-                        elevation = 26.dp,
-                        shape = artShape,
-                        clip = false,
-                    ),
+                    modifier = Modifier
+                        .shadow(
+                            elevation = 26.dp,
+                            shape = artShape,
+                            clip = false,
+                        )
+                        // Swipe the card: left/right changes the song, down closes.
+                        .pointerInput(state.hasNext, state.currentId) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDrag = { change, drag ->
+                                    change.consume()
+                                    dragX = (dragX + drag.x).coerceIn(-artSize.value * 2f, artSize.value * 2f)
+                                    dragY = (dragY + drag.y).coerceIn(0f, artSize.value * 2f)
+                                },
+                                onDragEnd = {
+                                    val dx = dragX
+                                    val dy = dragY
+                                    dragX = 0f
+                                    dragY = 0f
+                                    when {
+                                        dy > swipeThreshold && abs(dy) > abs(dx) -> {
+                                            hapticClick(onClose)
+                                        }
+                                        dx < -swipeThreshold && state.hasNext -> {
+                                            hapticClick(onNext)
+                                        }
+                                        dx > swipeThreshold -> {
+                                            hapticClick(onPrevious)
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                            )
+                        }
+                        .graphicsLayer {
+                            translationX = animatedDragX
+                            translationY = animatedDragY
+                            rotationZ = (animatedDragX / 60f).coerceIn(-8f, 8f)
+                        },
                 )
                 Spacer(Modifier.height(22.dp))
                 TrackTitleRow(
@@ -442,6 +560,13 @@ private fun ExpandedBody(
                     titleStyle = MaterialTheme.typography.headlineMedium,
                     maxTitleLines = 2,
                     onToggleFavorite = onToggleFavorite,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = Loc.t("Swipe the cover to change songs · swipe down to close"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = floralColors.textTertiary,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -505,6 +630,9 @@ private fun FocusedBody(
     onRemoveSavedLyrics: () -> Unit,
     onFetchLyricsOnline: () -> Unit,
     onImportLrc: () -> Unit,
+    lyricsOffsetMs: Long,
+    onAdjustLyricsOffset: (Long) -> Unit,
+    onResetLyricsOffset: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -521,7 +649,7 @@ private fun FocusedBody(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track?.title ?: "Nothing playing",
+                    text = track?.title ?: Loc.t("Nothing playing"),
                     style = MaterialTheme.typography.titleLarge,
                     color = floralColors.textPrimary,
                     maxLines = 1,
@@ -596,11 +724,14 @@ private fun FocusedBody(
                     state = lyricsState,
                     positionFlow = positionFlow,
                     fetching = fetchingLyrics,
+                    lyricsOffsetMs = lyricsOffsetMs,
                     onSeekTo = onSeek,
                     onSaveLyrics = onSaveLyrics,
                     onRemoveSavedLyrics = onRemoveSavedLyrics,
                     onFetchOnline = onFetchLyricsOnline,
                     onImportLrc = onImportLrc,
+                    onAdjustLyricsOffset = onAdjustLyricsOffset,
+                    onResetLyricsOffset = onResetLyricsOffset,
                 )
 
                 PlayerPanel.Queue -> QueuePanel(
@@ -616,7 +747,7 @@ private fun FocusedBody(
 }
 
 private fun subtitleFor(track: Track?, artist: String?, album: String?): String {
-    val artistText = artist ?: track?.artist ?: "Unknown artist"
+    val artistText = artist ?: track?.artist ?: Loc.t("Unknown artist")
     val albumText = album ?: track?.album.orEmpty()
     return if (albumText.isNotBlank()) "$artistText · $albumText" else artistText
 }
@@ -640,7 +771,7 @@ private fun TrackTitleRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track?.title ?: "Nothing playing",
+                text = track?.title ?: Loc.t("Nothing playing"),
                 style = titleStyle,
                 color = palette.textPrimary,
                 maxLines = maxTitleLines,
@@ -682,6 +813,7 @@ private fun FavoriteButton(
     )
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hapticClick = rememberHapticClick()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.86f else 1f,
         animationSpec = spring(dampingRatio = 0.5f, stiffness = 600f),
@@ -699,7 +831,7 @@ private fun FavoriteButton(
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = { hapticClick(onClick) },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -713,7 +845,7 @@ private fun FavoriteButton(
         ) { favorite ->
             Icon(
                 imageVector = if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = if (favorite) "Remove from favorites" else "Add to favorites",
+                contentDescription = if (favorite) Loc.t("Remove from favorites") else Loc.t("Add to favorites"),
                 modifier = Modifier.size(iconSize),
                 tint = when {
                     !enabled -> palette.textTertiary.copy(alpha = 0.4f)
@@ -798,9 +930,9 @@ private fun TransportRow(
     val palette = floralColors
     val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
     val repeatDescription = when (repeatMode) {
-        Player.REPEAT_MODE_ALL -> "Repeat all tracks"
-        Player.REPEAT_MODE_ONE -> "Repeat current track"
-        else -> "Repeat is off"
+        Player.REPEAT_MODE_ALL -> Loc.t("Repeat all tracks")
+        Player.REPEAT_MODE_ONE -> Loc.t("Repeat current track")
+        else -> Loc.t("Repeat is off")
     }
 
     Row(
@@ -810,7 +942,7 @@ private fun TransportRow(
     ) {
         FloralIconButton(
             icon = Icons.Rounded.Shuffle,
-            contentDescription = if (shuffleEnabled) "Shuffle is on" else "Shuffle is off",
+            contentDescription = if (shuffleEnabled) Loc.t("Shuffle is on") else Loc.t("Shuffle is off"),
             onClick = onToggleShuffle,
             enabled = canShuffle,
             tint = if (shuffleEnabled) palette.accent else palette.textSecondary,
@@ -820,7 +952,7 @@ private fun TransportRow(
         )
         FloralIconButton(
             icon = Icons.Rounded.SkipPrevious,
-            contentDescription = "Previous track",
+            contentDescription = Loc.t("Previous track"),
             onClick = onPrevious,
             tint = palette.textPrimary,
             size = smallButtonSize + 4.dp,
@@ -834,7 +966,7 @@ private fun TransportRow(
         )
         FloralIconButton(
             icon = Icons.Rounded.SkipNext,
-            contentDescription = "Next track",
+            contentDescription = Loc.t("Next track"),
             onClick = onNext,
             enabled = hasNext,
             tint = palette.textPrimary,
@@ -863,6 +995,7 @@ private fun PlayPauseButton(
     val palette = floralColors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hapticClick = rememberHapticClick()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.9f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
@@ -879,8 +1012,8 @@ private fun PlayPauseButton(
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = if (isPlaying) "Pause" else "Play",
-                onClick = onClick,
+                onClickLabel = if (isPlaying) Loc.t("Pause") else Loc.t("Play"),
+                onClick = { hapticClick(onClick) },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -894,7 +1027,7 @@ private fun PlayPauseButton(
         ) { playing ->
             Icon(
                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "Pause" else "Play",
+                contentDescription = if (playing) Loc.t("Pause") else Loc.t("Play"),
                 modifier = Modifier.size(iconSize),
                 tint = palette.onAccent,
             )
@@ -919,13 +1052,13 @@ private fun PanelTabs(
     ) {
         PanelTab(
             icon = Icons.Rounded.FormatQuote,
-            label = "Lyrics",
+            label = Loc.t("Lyrics"),
             selected = active == PlayerPanel.Lyrics,
             onClick = { onSelect(PlayerPanel.Lyrics) },
         )
         PanelTab(
             icon = Icons.AutoMirrored.Rounded.QueueMusic,
-            label = if (upNextCount > 0) "Up next · $upNextCount" else "Up next",
+            label = if (upNextCount > 0) Loc.f("Up next · %d", upNextCount) else Loc.t("Up next"),
             selected = active == PlayerPanel.Queue,
             onClick = { onSelect(PlayerPanel.Queue) },
         )
@@ -984,15 +1117,19 @@ private fun LyricsPanel(
     state: LyricsUiState,
     positionFlow: StateFlow<Long>,
     fetching: Boolean,
+    lyricsOffsetMs: Long,
     onSeekTo: (Long) -> Unit,
     onSaveLyrics: (String) -> Unit,
     onRemoveSavedLyrics: () -> Unit,
     onFetchOnline: () -> Unit,
     onImportLrc: () -> Unit,
+    onAdjustLyricsOffset: (Long) -> Unit,
+    onResetLyricsOffset: () -> Unit,
 ) {
     val palette = floralColors
     var editorOpen by remember { mutableStateOf(false) }
     var editorInitialText by remember { mutableStateOf("") }
+    var offsetDialogOpen by remember { mutableStateOf(false) }
 
     if (editorOpen) {
         LyricsEditorDialog(
@@ -1002,6 +1139,14 @@ private fun LyricsPanel(
                 editorOpen = false
                 onSaveLyrics(text)
             },
+        )
+    }
+    if (offsetDialogOpen) {
+        LyricsOffsetDialog(
+            offsetMs = lyricsOffsetMs,
+            onAdjust = onAdjustLyricsOffset,
+            onReset = onResetLyricsOffset,
+            onDismiss = { offsetDialogOpen = false },
         )
     }
 
@@ -1039,13 +1184,13 @@ private fun LyricsPanel(
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "No lyrics yet",
+                    text = Loc.t("No lyrics yet"),
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.textPrimary,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Fetch synced or plain lyrics online, import an LRC file, or write your own. Floral saves them in this song’s pack.",
+                    text = Loc.t("Fetch synced or plain lyrics online, import an LRC file, or write your own. Floral saves them in this song’s pack."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                     textAlign = TextAlign.Center,
@@ -1070,7 +1215,7 @@ private fun LyricsPanel(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Searching online…",
+                                text = Loc.t("Searching online…"),
                                 style = MaterialTheme.typography.labelLarge,
                             )
                         } else {
@@ -1081,7 +1226,7 @@ private fun LyricsPanel(
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(
-                                text = "Fetch lyrics online",
+                                text = Loc.t("Fetch lyrics online"),
                                 style = MaterialTheme.typography.labelLarge,
                             )
                         }
@@ -1093,12 +1238,12 @@ private fun LyricsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LyricsOutlineButton(
-                        label = "Import LRC",
+                        label = Loc.t("Import LRC"),
                         icon = Icons.Rounded.FileOpen,
                         onClick = onImportLrc,
                     )
                     LyricsOutlineButton(
-                        label = "Write lyrics",
+                        label = Loc.t("Write lyrics"),
                         icon = Icons.Rounded.Edit,
                         onClick = {
                             editorInitialText = ""
@@ -1115,6 +1260,7 @@ private fun LyricsPanel(
                     LyricsSourceRow(
                         state = state,
                         fetching = fetching,
+                        lyricsOffsetMs = lyricsOffsetMs,
                         onEdit = {
                             editorInitialText = state.raw
                             editorOpen = true
@@ -1122,11 +1268,13 @@ private fun LyricsPanel(
                         onFetchOnline = onFetchOnline,
                         onImportLrc = onImportLrc,
                         onRemoveSaved = onRemoveSavedLyrics,
+                        onOpenOffset = { offsetDialogOpen = true },
                     )
                     if (state.lyrics.synced) {
                         SyncedLyricsView(
                             lines = state.lyrics.lines,
                             positionFlow = positionFlow,
+                            lyricsOffsetMs = lyricsOffsetMs,
                             onSeekTo = onSeekTo,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1150,15 +1298,18 @@ private fun LyricsPanel(
 private fun LyricsSourceRow(
     state: LyricsUiState.Ready,
     fetching: Boolean,
+    lyricsOffsetMs: Long,
     onEdit: () -> Unit,
     onFetchOnline: () -> Unit,
     onImportLrc: () -> Unit,
     onRemoveSaved: () -> Unit,
+    onOpenOffset: () -> Unit,
 ) {
     val palette = floralColors
     var menuOpen by remember { mutableStateOf(false) }
-    val kind = if (state.lyrics.synced) "SYNCED" else "PLAIN"
+    val kind = if (state.lyrics.synced) Loc.t("SYNCED") else Loc.t("PLAIN")
     val sourceLabel = state.source.label.uppercase()
+    val offsetLabel = if (lyricsOffsetMs == 0L) "" else Loc.f(" · OFFSET %s", formatOffset(lyricsOffsetMs))
 
     Row(
         modifier = Modifier
@@ -1167,7 +1318,7 @@ private fun LyricsSourceRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (fetching) "$kind · $sourceLabel · SEARCHING…" else "$kind · $sourceLabel",
+            text = if (fetching) Loc.f("%s · %s · SEARCHING…", kind, sourceLabel) else "$kind · $sourceLabel$offsetLabel",
             style = MaterialTheme.typography.labelSmall,
             color = palette.textTertiary,
             maxLines = 1,
@@ -1177,7 +1328,7 @@ private fun LyricsSourceRow(
         Box {
             FloralIconButton(
                 icon = Icons.Rounded.MoreVert,
-                contentDescription = "Lyrics options",
+                contentDescription = Loc.t("Lyrics options"),
                 onClick = { menuOpen = true },
                 tint = palette.textSecondary,
                 size = 38.dp,
@@ -1188,7 +1339,7 @@ private fun LyricsSourceRow(
                 onDismissRequest = { menuOpen = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text("Fetch lyrics online again") },
+                    text = { Text(Loc.t("Fetch lyrics online again")) },
                     leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
                     enabled = !fetching,
                     onClick = {
@@ -1197,7 +1348,7 @@ private fun LyricsSourceRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Import LRC file") },
+                    text = { Text(Loc.t("Import LRC file")) },
                     leadingIcon = { Icon(Icons.Rounded.FileOpen, contentDescription = null) },
                     onClick = {
                         menuOpen = false
@@ -1205,16 +1356,26 @@ private fun LyricsSourceRow(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Edit lyrics") },
+                    text = { Text(Loc.t("Edit lyrics")) },
                     leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                     onClick = {
                         menuOpen = false
                         onEdit()
                     },
                 )
+                if (state.lyrics.synced) {
+                    DropdownMenuItem(
+                        text = { Text(Loc.t("Lyrics offset…")) },
+                        leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenOffset()
+                        },
+                    )
+                }
                 if (state.canDelete) {
                     DropdownMenuItem(
-                        text = { Text("Remove saved lyrics") },
+                        text = { Text(Loc.t("Remove saved lyrics")) },
                         leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                         onClick = {
                             menuOpen = false
@@ -1260,6 +1421,7 @@ private fun LyricsOutlineButton(
 private fun SyncedLyricsView(
     lines: List<LyricLine>,
     positionFlow: StateFlow<Long>,
+    lyricsOffsetMs: Long,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1268,8 +1430,8 @@ private fun SyncedLyricsView(
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     var manualScrollUntil by remember { mutableLongStateOf(0L) }
     val positionMs by positionFlow.collectAsStateWithLifecycle()
-    val activeLine = remember(lines, positionMs) {
-        LrcParser.activeLineIndex(lines, positionMs)
+    val activeLine = remember(lines, positionMs, lyricsOffsetMs) {
+        LrcParser.activeLineIndex(lines, positionMs - lyricsOffsetMs)
     }
 
     LaunchedEffect(dragged) {
@@ -1315,8 +1477,8 @@ private fun SyncedLyricsView(
             val clickModifier = if (timeMs != null) {
                 Modifier.clickable(
                     role = Role.Button,
-                    onClickLabel = "Jump to this line",
-                    onClick = { onSeekTo(timeMs) },
+                    onClickLabel = Loc.t("Jump to this line"),
+                    onClick = { onSeekTo((timeMs + lyricsOffsetMs).coerceAtLeast(0L)) },
                 )
             } else {
                 Modifier
@@ -1398,13 +1560,13 @@ private fun QueuePanel(
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Nothing up next",
+                text = Loc.t("Nothing up next"),
                 style = MaterialTheme.typography.titleLarge,
                 color = palette.textPrimary,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Tracks after the current song will show up here.",
+                text = Loc.t("Tracks after the current song will show up here."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary,
                 textAlign = TextAlign.Center,
@@ -1426,7 +1588,7 @@ private fun QueuePanel(
                         .clip(RoundedCornerShape(16.dp))
                         .clickable(
                             role = Role.Button,
-                            onClickLabel = "Play ${item.track.title}",
+                            onClickLabel = Loc.f("Play %s", item.track.title),
                             onClick = { onPlayItem(item.timelineIndex) },
                         )
                         .padding(start = 4.dp, top = 7.dp, bottom = 7.dp),
@@ -1463,7 +1625,7 @@ private fun QueuePanel(
                     )
                     FloralIconButton(
                         icon = Icons.Rounded.Close,
-                        contentDescription = "Remove ${item.track.title} from queue",
+                        contentDescription = Loc.f("Remove %s from queue", item.track.title),
                         onClick = { onRemoveItem(item.timelineIndex) },
                         tint = palette.textSecondary,
                         size = 40.dp,
@@ -1492,7 +1654,7 @@ private fun LyricsEditorDialog(
         textContentColor = palette.textPrimary,
         title = {
             Text(
-                text = "Lyrics for this track",
+                text = Loc.t("Lyrics for this track"),
                 style = MaterialTheme.typography.headlineMedium,
                 color = palette.textPrimary,
             )
@@ -1500,7 +1662,7 @@ private fun LyricsEditorDialog(
         text = {
             Column {
                 Text(
-                    text = "Paste plain lyrics or LRC lines like [00:12.40]First line.",
+                    text = Loc.t("Paste plain lyrics or LRC lines like [00:12.40]First line."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
@@ -1521,7 +1683,7 @@ private fun LyricsEditorDialog(
                         Box {
                             if (text.isEmpty()) {
                                 Text(
-                                    text = "[00:12.40]Add your first line",
+                                    text = Loc.t("[00:12.40]Add your first line"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.textTertiary,
                                 )
@@ -1541,7 +1703,7 @@ private fun LyricsEditorDialog(
                     disabledContentColor = palette.textTertiary,
                 ),
             ) {
-                Text("Save lyrics", fontWeight = FontWeight.SemiBold)
+                Text(Loc.t("Save lyrics"), fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -1549,7 +1711,186 @@ private fun LyricsEditorDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
             ) {
-                Text("Cancel")
+                Text(Loc.t("Cancel"))
+            }
+        },
+    )
+}
+
+internal fun formatOffset(offsetMs: Long): String {
+    val sign = if (offsetMs > 0) "+" else if (offsetMs < 0) "-" else ""
+    val absMs = abs(offsetMs)
+    val seconds = absMs / 1000L
+    val tenths = (absMs % 1000L) / 100L
+    return "$sign$seconds.${tenths}s"
+}
+
+/** Shift synced lyrics earlier or later for the current song. */
+@Composable
+private fun LyricsOffsetDialog(
+    offsetMs: Long,
+    onAdjust: (Long) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = floralColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
+        containerColor = palette.surface,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = Loc.t("Lyrics offset"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.textPrimary,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = Loc.f("Lyrics are %s from the song. Use a positive value when lines show too early.", formatOffset(offsetMs)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (delta in listOf(-500L, -100L)) {
+                        Surface(
+                            onClick = { onAdjust(delta) },
+                            shape = RoundedCornerShape(50),
+                            color = palette.surfaceMuted,
+                            contentColor = palette.textPrimary,
+                        ) {
+                            Text(
+                                text = "${delta / 1000}.${abs(delta % 1000) / 100}s",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    Text(
+                        text = formatOffset(offsetMs),
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.accent,
+                    )
+                    for (delta in listOf(100L, 500L)) {
+                        Surface(
+                            onClick = { onAdjust(delta) },
+                            shape = RoundedCornerShape(50),
+                            color = palette.surfaceMuted,
+                            contentColor = palette.textPrimary,
+                        ) {
+                            Text(
+                                text = "+${delta / 1000}.${abs(delta % 1000) / 100}s",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = Loc.t("The offset is saved only for this song and also applies on the always-on screen."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textTertiary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(Loc.t("Done"), fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onReset,
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
+            ) {
+                Text(Loc.t("Reset"))
+            }
+        },
+    )
+}
+
+/** Edits title, artist and album and writes them into the pack and Opus tags. */
+@Composable
+private fun MetadataEditDialog(
+    track: Track,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit,
+) {
+    val palette = floralColors
+    var title by remember(track.key) { mutableStateOf(track.title) }
+    var artist by remember(track.key) { mutableStateOf(track.artist) }
+    var album by remember(track.key) { mutableStateOf(track.album) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(26.dp),
+        containerColor = palette.surface,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = Loc.t("Edit song info"),
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.textPrimary,
+            )
+        },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    singleLine = true,
+                    label = { Text(Loc.t("Title")) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    singleLine = true,
+                    label = { Text(Loc.t("Artist")) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    singleLine = true,
+                    label = { Text(Loc.t("Album")) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = if (track.key.endsWith(".opus", ignoreCase = true)) {
+                        Loc.t("Saved in the song pack and embedded into the Opus file.")
+                    } else {
+                        Loc.t("Saved in the song pack beside the song.")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textTertiary,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title, artist, album) },
+                enabled = title.isNotBlank(),
+            ) {
+                Text(Loc.t("Save"), fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary),
+            ) {
+                Text(Loc.t("Cancel"))
             }
         },
     )

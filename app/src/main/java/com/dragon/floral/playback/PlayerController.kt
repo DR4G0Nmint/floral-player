@@ -1,5 +1,6 @@
 package com.dragon.floral.playback
 
+import com.dragon.floral.data.Loc
 import android.content.ComponentName
 import android.content.Context
 import androidx.core.content.ContextCompat
@@ -105,9 +106,21 @@ class PlayerController(private val context: Context) {
             }
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // "Pause after this song": stop when the track ends by itself, not
+            // when the user skips manually.
+            if (_pauseAfterCurrent.value &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            ) {
+                _pauseAfterCurrent.value = false
+                controller?.pause()
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             _state.update {
-                it.copy(errorMessage = "This file could not be played. It may be damaged or unsupported.")
+                it.copy(errorMessage = Loc.t("This file could not be played. It may be damaged or unsupported."))
             }
             refreshState()
         }
@@ -124,13 +137,21 @@ class PlayerController(private val context: Context) {
                     loadArtworkForCurrentIfNeeded()
                 } catch (_: Exception) {
                     _state.update {
-                        it.copy(errorMessage = "The playback service could not be started.")
+                        it.copy(errorMessage = Loc.t("The playback service could not be started."))
                     }
                 }
             },
             ContextCompat.getMainExecutor(context),
         )
         startTicker()
+    }
+
+    fun setPauseAfterCurrent(enabled: Boolean) {
+        _pauseAfterCurrent.value = enabled
+    }
+
+    fun clearPauseAfterCurrent() {
+        _pauseAfterCurrent.value = false
     }
 
     fun updateTrackLookup(tracks: Map<String, Track>) {
@@ -365,6 +386,9 @@ class PlayerController(private val context: Context) {
 
     private var persistArtworkJob: Job? = null
 
+    private val _pauseAfterCurrent = MutableStateFlow(false)
+    val pauseAfterCurrent: StateFlow<Boolean> = _pauseAfterCurrent.asStateFlow()
+
     data class SavedSnapshot(
         val keys: List<String>,
         val index: Int,
@@ -449,8 +473,8 @@ class PlayerController(private val context: Context) {
             result += QueueEntry(
                 timelineIndex = index,
                 key = item.mediaId,
-                title = metadata.title?.toString() ?: "Untitled",
-                artist = metadata.artist?.toString() ?: "Unknown artist",
+                title = metadata.title?.toString() ?: Loc.t("Untitled"),
+                artist = metadata.artist?.toString() ?: Loc.t("Unknown artist"),
                 album = metadata.albumTitle?.toString().orEmpty(),
                 durationMs = metadata.durationMs ?: 0L,
             )

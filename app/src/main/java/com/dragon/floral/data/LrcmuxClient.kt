@@ -53,7 +53,7 @@ object LrcmuxClient {
                     matchedArtist = cleanArtist,
                 )
             } catch (_: Exception) {
-                OnlineLyricsResult.Error("Could not reach the lyrics service. Check your internet connection and try again.")
+                OnlineLyricsResult.Error(Loc.t("Could not reach the lyrics service. Check your internet connection and try again."))
             }
         }
 

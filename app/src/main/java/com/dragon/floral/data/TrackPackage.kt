@@ -19,6 +19,7 @@ data class PackSummary(
     val meta: PackMeta?,
     val hasLyrics: Boolean,
     val hasArtwork: Boolean,
+    val hasSyncedLyrics: Boolean = false,
 )
 
 /**
@@ -58,6 +59,7 @@ object TrackPackage {
                 var meta: PackMeta? = null
                 var lyrics = false
                 var artwork = false
+                var synced = false
                 for (entry in zip.entries()) {
                     when {
                         entry.name == META_ENTRY -> {
@@ -67,11 +69,18 @@ object TrackPackage {
                             }
                         }
 
-                        entry.name == LYRICS_ENTRY || entry.name == LEGACY_LYRICS_ENTRY -> lyrics = true
+                        entry.name == LYRICS_ENTRY || entry.name == LEGACY_LYRICS_ENTRY -> {
+                            lyrics = true
+                            if (entry.size in 1..1_500_000) {
+                                val raw = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                                synced = LrcParser.parse(raw)?.synced == true
+                            }
+                        }
+
                         entry.name.startsWith(ARTWORK_PREFIX) -> artwork = true
                     }
                 }
-                PackSummary(meta = meta, hasLyrics = lyrics, hasArtwork = artwork)
+                PackSummary(meta = meta, hasLyrics = lyrics, hasArtwork = artwork, hasSyncedLyrics = synced)
             }
         }.getOrDefault(PackSummary(null, hasLyrics = false, hasArtwork = false))
     }

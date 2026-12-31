@@ -1,5 +1,6 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -107,6 +108,7 @@ fun AmbientScreen(
     positionFlow: StateFlow<Long>,
     track: Track?,
     lyrics: LyricsUiState,
+    lyricsOffsetMs: Long = 0L,
     onExit: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -137,29 +139,40 @@ fun AmbientScreen(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val downId = down.id
                     val startY = down.position.y
+                    val startX = down.position.x
                     var lastY = startY
+                    var lastX = startX
                     var dragging = false
                     var pressed = true
                     while (pressed) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val change = event.changes.firstOrNull { it.id == downId } ?: break
                         lastY = change.position.y
+                        lastX = change.position.x
                         val dy = lastY - startY
-                        if (!dragging && abs(dy) > slop) dragging = true
+                        val dx = lastX - startX
+                        if (!dragging && (abs(dy) > slop || abs(dx) > slop)) dragging = true
                         if (dragging) {
                             // Consume only the direction that changes the state,
                             // so plain lyrics can still scroll in the opposite direction.
-                            val consume = (dy < 0f && !showLyrics) || (dy > 0f && showLyrics)
+                            val vertical = abs(lastY - startY) >= abs(lastX - startX)
+                            val consume = vertical && ((dy < 0f && !showLyrics) || (dy > 0f && showLyrics))
                             if (consume) change.consume()
                         }
                         pressed = change.pressed
                     }
                     if (dragging) {
-                        val total = lastY - startY
-                        if (total < -threshold) {
-                            showLyrics = true
-                        } else if (total > threshold) {
-                            showLyrics = false
+                        val totalY = lastY - startY
+                        val totalX = lastX - startX
+                        if (abs(totalY) >= abs(totalX)) {
+                            if (totalY < -threshold) {
+                                showLyrics = true
+                            } else if (totalY > threshold) {
+                                showLyrics = false
+                            }
+                        } else if (!showLyrics && abs(totalX) > threshold) {
+                            // Swipe left for the next song, right for the previous one.
+                            if (totalX < 0f) onNext() else onPrevious()
                         }
                     }
                 }
@@ -167,7 +180,7 @@ fun AmbientScreen(
             .clickable(
                 interactionSource = backdropInteraction,
                 indication = null,
-                onClickLabel = "Wake Floral",
+                onClickLabel = Loc.t("Wake Floral"),
                 onClick = onExit,
             ),
     ) {
@@ -182,6 +195,7 @@ fun AmbientScreen(
                     AmbientLyricsView(
                         lyrics = lyrics,
                         positionFlow = positionFlow,
+                        lyricsOffsetMs = lyricsOffsetMs,
                         accent = accent,
                         primary = primary,
                         secondary = secondary,
@@ -194,6 +208,7 @@ fun AmbientScreen(
                         positionFlow = positionFlow,
                         track = track,
                         lyrics = lyrics,
+                        lyricsOffsetMs = lyricsOffsetMs,
                         accent = accent,
                         accentSoft = accentSoft,
                         primary = primary,
@@ -225,7 +240,7 @@ fun AmbientScreen(
             }
         }
         Text(
-            text = if (showLyrics) "Swipe down to hide lyrics" else "Swipe up for lyrics · tap to wake",
+            text = if (showLyrics) Loc.t("Swipe down to hide lyrics") else Loc.t("Swipe up for lyrics · swipe sideways for songs · tap to wake"),
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.3f),
             textAlign = TextAlign.Center,
@@ -308,7 +323,7 @@ private fun PortraitNowPlaying(
         ) {
             AmbientButton(
                 icon = Icons.Rounded.SkipPrevious,
-                contentDescription = "Previous track",
+                contentDescription = Loc.t("Previous track"),
                 onClick = onPrevious,
                 size = sideSize,
                 iconSize = sideSize * 0.6f,
@@ -326,7 +341,7 @@ private fun PortraitNowPlaying(
             Spacer(Modifier.width(gap * 0.5f))
             AmbientButton(
                 icon = Icons.Rounded.SkipNext,
-                contentDescription = "Next track",
+                contentDescription = Loc.t("Next track"),
                 onClick = onNext,
                 enabled = state.hasNext,
                 size = sideSize,
@@ -343,6 +358,7 @@ private fun LandscapeNowPlaying(
     positionFlow: StateFlow<Long>,
     track: Track?,
     lyrics: LyricsUiState,
+    lyricsOffsetMs: Long,
     accent: Color,
     accentSoft: Color,
     primary: Color,
@@ -416,7 +432,7 @@ private fun LandscapeNowPlaying(
             ) {
                 AmbientButton(
                     icon = Icons.Rounded.SkipPrevious,
-                    contentDescription = "Previous track",
+                    contentDescription = Loc.t("Previous track"),
                     onClick = onPrevious,
                     size = sideSize,
                     iconSize = sideSize * 0.6f,
@@ -434,7 +450,7 @@ private fun LandscapeNowPlaying(
                 Spacer(Modifier.width(gap * 0.35f))
                 AmbientButton(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Next track",
+                    contentDescription = Loc.t("Next track"),
                     onClick = onNext,
                     enabled = state.hasNext,
                     size = sideSize,
@@ -445,6 +461,7 @@ private fun LandscapeNowPlaying(
             LiveLyricStrip(
                 lyrics = lyrics,
                 positionFlow = positionFlow,
+                lyricsOffsetMs = lyricsOffsetMs,
                 accent = accent,
                 primary = primary,
                 secondary = secondary,
@@ -464,8 +481,8 @@ private fun AmbientTitle(
     primary: Color,
     secondary: Color,
 ) {
-    val title = track?.title ?: state.currentTitle ?: "Nothing playing"
-    val artist = track?.artist ?: state.currentArtist ?: "Unknown artist"
+    val title = track?.title ?: state.currentTitle ?: Loc.t("Nothing playing")
+    val artist = track?.artist ?: state.currentArtist ?: Loc.t("Unknown artist")
     val titleSize = if (landscape) {
         (maxHeight.value * 0.07f).coerceIn(20f, 40f).sp
     } else {
@@ -505,6 +522,7 @@ private fun AmbientTitle(
 private fun LiveLyricStrip(
     lyrics: LyricsUiState,
     positionFlow: StateFlow<Long>,
+    lyricsOffsetMs: Long,
     accent: Color,
     primary: Color,
     secondary: Color,
@@ -515,7 +533,7 @@ private fun LiveLyricStrip(
     if (!ready.lyrics.synced) return
     val positionMs by positionFlow.collectAsStateWithLifecycle()
     val lines = ready.lyrics.lines
-    val active = LrcParser.activeLineIndex(lines, positionMs)
+    val active = LrcParser.activeLineIndex(lines, positionMs - lyricsOffsetMs)
     val index = active.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     val next = lines.getOrNull(index + 1)?.text
     val fontSize = if (landscape) 16f else 18f
@@ -572,6 +590,7 @@ private fun LiveLyricStrip(
 private fun AmbientLyricsView(
     lyrics: LyricsUiState,
     positionFlow: StateFlow<Long>,
+    lyricsOffsetMs: Long,
     accent: Color,
     primary: Color,
     secondary: Color,
@@ -594,14 +613,14 @@ private fun AmbientLyricsView(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = "No lyrics yet",
+                    text = Loc.t("No lyrics yet"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = primary,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Tap to wake Floral, then fetch or import lyrics for this song.",
+                    text = Loc.t("Tap to wake Floral, then fetch or import lyrics for this song."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = secondary,
                     textAlign = TextAlign.Center,
@@ -614,6 +633,7 @@ private fun AmbientLyricsView(
                 SyncedAmbientLyrics(
                     lines = lyrics.lyrics.lines,
                     positionFlow = positionFlow,
+                    lyricsOffsetMs = lyricsOffsetMs,
                     accent = accent,
                     primary = primary,
                     secondary = secondary,
@@ -644,6 +664,7 @@ private fun AmbientLyricsView(
 private fun SyncedAmbientLyrics(
     lines: List<LyricLine>,
     positionFlow: StateFlow<Long>,
+    lyricsOffsetMs: Long,
     accent: Color,
     primary: Color,
     secondary: Color,
@@ -651,7 +672,7 @@ private fun SyncedAmbientLyrics(
     modifier: Modifier = Modifier,
 ) {
     val positionMs by positionFlow.collectAsStateWithLifecycle()
-    val active = LrcParser.activeLineIndex(lines, positionMs)
+    val active = LrcParser.activeLineIndex(lines, positionMs - lyricsOffsetMs)
     val activeIndex = active.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     val listState = rememberLazyListState()
 
@@ -835,7 +856,7 @@ private fun PlainAmbientLyrics(
                 item {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Plain lyrics",
+                        text = Loc.t("Plain lyrics"),
                         style = MaterialTheme.typography.labelSmall,
                         color = secondary.copy(alpha = 0.6f),
                     )
@@ -919,6 +940,7 @@ private fun AmbientButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hapticClick = rememberHapticClick()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.86f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 650f),
@@ -934,7 +956,7 @@ private fun AmbientButton(
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = { hapticClick(onClick) },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -958,6 +980,7 @@ private fun AmbientPlayButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hapticClick = rememberHapticClick()
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.9f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 600f),
@@ -974,8 +997,8 @@ private fun AmbientPlayButton(
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClickLabel = if (isPlaying) "Pause" else "Play",
-                onClick = onClick,
+                onClickLabel = if (isPlaying) Loc.t("Pause") else Loc.t("Play"),
+                onClick = { hapticClick(onClick) },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -989,7 +1012,7 @@ private fun AmbientPlayButton(
         ) { playing ->
             Icon(
                 imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playing) "Pause" else "Play",
+                contentDescription = if (playing) Loc.t("Pause") else Loc.t("Play"),
                 modifier = Modifier.size(iconSize),
                 tint = if (playing) accent else Color(0xFFF4ECE8),
             )

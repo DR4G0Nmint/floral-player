@@ -29,12 +29,12 @@ class LibraryRepository(private val context: Context) {
     ) {
         fun summary(): String {
             val parts = ArrayList<String>()
-            if (imported > 0) parts += if (imported == 1) "Imported 1 song" else "Imported $imported songs"
-            if (lyricsAttached > 0) parts += if (lyricsAttached == 1) "1 lyric file attached" else "$lyricsAttached lyric files attached"
-            if (duplicates > 0) parts += if (duplicates == 1) "1 duplicate skipped" else "$duplicates duplicates skipped"
-            if (unsupported > 0) parts += if (unsupported == 1) "1 unsupported file ignored" else "$unsupported unsupported files ignored"
-            if (failed > 0) parts += if (failed == 1) "1 file could not be imported" else "$failed files could not be imported"
-            return if (parts.isEmpty()) "Nothing to import" else parts.joinToString(" · ")
+            if (imported > 0) parts += if (imported == 1) Loc.t("Imported 1 song") else Loc.f("Imported %d songs", imported)
+            if (lyricsAttached > 0) parts += if (lyricsAttached == 1) Loc.t("1 lyric file attached") else Loc.f("%d lyric files attached", lyricsAttached)
+            if (duplicates > 0) parts += if (duplicates == 1) Loc.t("1 duplicate skipped") else Loc.f("%d duplicates skipped", duplicates)
+            if (unsupported > 0) parts += if (unsupported == 1) Loc.t("1 unsupported file ignored") else Loc.f("%d unsupported files ignored", unsupported)
+            if (failed > 0) parts += if (failed == 1) Loc.t("1 file could not be imported") else Loc.f("%d files could not be imported", failed)
+            return if (parts.isEmpty()) Loc.t("Nothing to import") else parts.joinToString(" · ")
         }
     }
 
@@ -208,8 +208,8 @@ class LibraryRepository(private val context: Context) {
         return Track(
             key = file.name,
             uri = uri,
-            title = meta?.title ?: title ?: file.nameWithoutExtension.ifBlank { "Untitled" },
-            artist = meta?.artist ?: artist ?: "Unknown artist",
+            title = meta?.title ?: title ?: file.nameWithoutExtension.ifBlank { Loc.t("Untitled") },
+            artist = meta?.artist ?: artist ?: Loc.t("Unknown artist"),
             album = meta?.album ?: album.orEmpty(),
             durationMs = durationMs,
             trackNumber = trackNumber,
@@ -218,6 +218,7 @@ class LibraryRepository(private val context: Context) {
             directPath = file.absolutePath,
             hasCustomArtwork = packSummary.hasArtwork,
             hasCustomLyrics = packSummary.hasLyrics,
+            hasSyncedLyrics = packSummary.hasSyncedLyrics,
             artworkStamp = if (pack.isFile) pack.lastModified() else 0L,
         )
     }

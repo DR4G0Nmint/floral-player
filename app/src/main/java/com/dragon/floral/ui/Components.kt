@@ -1,5 +1,6 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -62,10 +64,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -86,6 +90,77 @@ import com.dragon.floral.data.Track
 import com.dragon.floral.playback.PlaybackState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** Runs [action] with a short haptic tick unless the user turned haptics off. */
+@Composable
+internal fun rememberHapticClick(): (() -> Unit) -> Unit {
+    val enabled = LocalFloralHaptics.current
+    val feedback = LocalHapticFeedback.current
+    return remember(enabled, feedback) {
+        { action ->
+            if (enabled) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            action()
+        }
+    }
+}
+
+/** Small status badge used on song rows (lyrics, artwork, new). */
+@Composable
+fun TrackBadge(text: String, modifier: Modifier = Modifier) {
+    val palette = floralColors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = palette.accentSoft,
+        contentColor = palette.accent,
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.sp,
+                letterSpacing = 0.6.sp,
+                lineHeight = 11.sp,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+/** Shows the useful facts about a song: lyrics, artwork, favorite, new. */
+@Composable
+fun TrackBadges(
+    track: Track,
+    isFavorite: Boolean = false,
+    modifier: Modifier = Modifier,
+    showNew: Boolean = true,
+) {
+    val palette = floralColors
+    val isNew = showNew && track.dateAddedSec > 0L &&
+        (System.currentTimeMillis() / 1000L - track.dateAddedSec) < 7L * 24L * 60L * 60L
+    if (!track.hasCustomLyrics && !track.hasCustomArtwork && !isFavorite && !isNew) return
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (track.hasSyncedLyrics) {
+            TrackBadge(Loc.t("SYNCED"))
+        } else if (track.hasCustomLyrics) {
+            TrackBadge(Loc.t("LYRICS"))
+        }
+        if (track.hasCustomArtwork) TrackBadge(Loc.t("ART"))
+        if (isNew) TrackBadge(Loc.t("NEW"))
+        if (isFavorite) {
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = Loc.t("Favorite"),
+                tint = palette.heart,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
 
 @Composable
 fun FloralMark(
@@ -331,6 +406,7 @@ fun FloralIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val hapticClick = rememberHapticClick()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.86f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 650f),
@@ -347,7 +423,7 @@ fun FloralIconButton(
                 indication = null,
                 enabled = enabled,
                 role = androidx.compose.ui.semantics.Role.Button,
-                onClick = onClick,
+                onClick = { hapticClick(onClick) },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -391,7 +467,7 @@ fun RosewoodSlider(
             .fillMaxWidth()
             .height(40.dp)
             .semantics {
-                contentDescription = "Playback position"
+                contentDescription = Loc.t("Playback position")
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
                 if (enabled) {
                     setProgress { target ->
@@ -535,7 +611,7 @@ fun MiniPlayer(
                     .fillMaxWidth()
                     .clickable(
                         role = androidx.compose.ui.semantics.Role.Button,
-                        onClickLabel = "Open now playing",
+                        onClickLabel = Loc.t("Open now playing"),
                         onClick = onOpen,
                     )
                     .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
@@ -550,7 +626,7 @@ fun MiniPlayer(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track?.title ?: "Nothing playing",
+                        text = track?.title ?: Loc.t("Nothing playing"),
                         style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary,
                         maxLines = 1,
@@ -567,7 +643,7 @@ fun MiniPlayer(
                 }
                 FloralIconButton(
                     icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (state.isPlaying) "Pause" else "Play",
+                    contentDescription = if (state.isPlaying) Loc.t("Pause") else Loc.t("Play"),
                     onClick = onTogglePlay,
                     tint = palette.accent,
                     size = 44.dp,
@@ -575,7 +651,7 @@ fun MiniPlayer(
                 )
                 FloralIconButton(
                     icon = Icons.Rounded.SkipNext,
-                    contentDescription = "Next track",
+                    contentDescription = Loc.t("Next track"),
                     onClick = onNext,
                     enabled = state.hasNext,
                     tint = palette.textPrimary,

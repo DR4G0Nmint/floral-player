@@ -1,9 +1,11 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dragon.floral.data.AppPreferences
 import com.dragon.floral.data.LibraryRepository
 import com.dragon.floral.data.LyricsLoadResult
 import com.dragon.floral.data.LyricsRepository
@@ -38,6 +40,7 @@ class AodViewModel(application: Application) : AndroidViewModel(application) {
     private val controller = PlayerController(appContext)
     private val libraryRepository = LibraryRepository(appContext)
     private val lyricsRepository = LyricsRepository(appContext)
+    private val prefs = AppPreferences(appContext)
 
     val playback: StateFlow<PlaybackState> = controller.state
     val positionMs: StateFlow<Long> = controller.positionMs
@@ -47,6 +50,9 @@ class AodViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lyrics = MutableStateFlow<LyricsUiState>(LyricsUiState.Idle)
     val lyrics: StateFlow<LyricsUiState> = _lyrics.asStateFlow()
+
+    private val _lyricsOffsetMs = MutableStateFlow(0L)
+    val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -66,15 +72,17 @@ class AodViewModel(application: Application) : AndroidViewModel(application) {
                     if (id == null) {
                         _track.value = null
                         _lyrics.value = LyricsUiState.Idle
+                        _lyricsOffsetMs.value = 0L
                         return@collectLatest
                     }
+                    _lyricsOffsetMs.value = prefs.lyricsOffsetMs(id)
                     val file = File(libraryRepository.libraryDir, id)
                     val directPath = file.takeIf { it.isFile }?.absolutePath
                     val resolved = Track(
                         key = id,
                         uri = if (directPath != null) Uri.fromFile(file) else Uri.EMPTY,
-                        title = key.title ?: "Untitled",
-                        artist = key.artist ?: "Unknown artist",
+                        title = key.title ?: Loc.t("Untitled"),
+                        artist = key.artist ?: Loc.t("Unknown artist"),
                         album = key.album.orEmpty(),
                         durationMs = key.durationMs,
                         directPath = directPath,

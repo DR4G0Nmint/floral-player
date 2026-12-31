@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Keeps the PC mirror ("cherry") connected while Floral runs in any form:
+ * Keeps the PC mirror connected while Floral runs in any form:
  * the UI, the background playback service, or the always-on display. It is
  * started by [com.dragon.floral.playback.PlaybackService] and stays alive
  * for as long as that service (and therefore Floral) is running.

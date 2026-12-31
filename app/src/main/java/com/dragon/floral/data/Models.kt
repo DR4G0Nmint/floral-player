@@ -26,6 +26,7 @@ data class Track(
     val directPath: String? = null,
     val hasCustomArtwork: Boolean = false,
     val hasCustomLyrics: Boolean = false,
+    val hasSyncedLyrics: Boolean = false,
     val artworkStamp: Long = 0L,
 )
 
@@ -60,12 +61,12 @@ fun formatDuration(durationMs: Long): String {
 
 fun formatLibraryDuration(durationMs: Long): String {
     val totalMinutes = durationMs.coerceAtLeast(0L) / 60_000L
-    if (totalMinutes < 1L) return "under a minute"
+    if (totalMinutes < 1L) return Loc.t("under a minute")
     val hours = totalMinutes / 60L
     val minutes = totalMinutes % 60L
     return when {
-        hours > 0L && minutes > 0L -> "$hours hr $minutes min"
-        hours > 0L -> "$hours hr"
-        else -> "$minutes min"
+        hours > 0L && minutes > 0L -> Loc.f("%d hr %d min", hours, minutes)
+        hours > 0L -> Loc.f("%d hr", hours)
+        else -> Loc.f("%d min", minutes)
     }
 }

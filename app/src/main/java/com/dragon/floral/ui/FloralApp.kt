@@ -1,5 +1,6 @@
 package com.dragon.floral.ui
 
+import com.dragon.floral.data.Loc
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -25,6 +26,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,11 +42,17 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -54,16 +62,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -71,6 +82,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -80,7 +92,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dragon.floral.data.Track
 import com.dragon.floral.data.UpdateManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Small pill that shows what the updater is doing. */
 @Composable
@@ -91,11 +106,11 @@ private fun UpdateStatusNotice(status: UpdateManager.Status) {
         status.stage == UpdateManager.Stage.APPLYING ||
         status.stage == UpdateManager.Stage.INSTALLING
     val label = when (status.stage) {
-        UpdateManager.Stage.CHECKING -> "Checking for updates"
-        UpdateManager.Stage.DOWNLOADING -> status.text.ifEmpty { "Downloading update" }
-        UpdateManager.Stage.APPLYING -> status.text.ifEmpty { "Applying update" }
-        UpdateManager.Stage.INSTALLING -> status.text.ifEmpty { "Installing update" }
-        UpdateManager.Stage.FAILED -> status.text.ifEmpty { "Update failed" }
+        UpdateManager.Stage.CHECKING -> Loc.t("Checking for updates")
+        UpdateManager.Stage.DOWNLOADING -> status.text.ifEmpty { Loc.t("Downloading update") }
+        UpdateManager.Stage.APPLYING -> status.text.ifEmpty { Loc.t("Applying update") }
+        UpdateManager.Stage.INSTALLING -> status.text.ifEmpty { Loc.t("Installing update") }
+        UpdateManager.Stage.FAILED -> status.text.ifEmpty { Loc.t("Update failed") }
         UpdateManager.Stage.IDLE -> ""
     }
     Surface(
@@ -146,6 +161,75 @@ private class IdleClock {
 
 private const val IDLE_TIMEOUT_MS = 15_000L
 
+private enum class AppTab {
+    HOME, LIBRARY, SETTINGS;
+
+    val label: String
+        get() = when (this) {
+            HOME -> Loc.t("Home")
+            LIBRARY -> Loc.t("Library")
+            SETTINGS -> Loc.t("Settings")
+        }
+}
+
+@Composable
+private fun FloralBottomBar(
+    active: AppTab,
+    onSelect: (AppTab) -> Unit,
+) {
+    val palette = floralColors
+    val hapticClick = rememberHapticClick()
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = palette.surface,
+        contentColor = palette.textPrimary,
+        shadowElevation = 10.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.divider.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AppTab.entries.forEach { tab ->
+                val selected = tab == active
+                val icon = when (tab) {
+                    AppTab.HOME -> Icons.Rounded.Home
+                    AppTab.LIBRARY -> Icons.Rounded.LibraryMusic
+                    AppTab.SETTINGS -> Icons.Rounded.Settings
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) palette.accentSoft else Color.Transparent)
+                        .clickable(role = Role.Tab) { hapticClick { onSelect(tab) } }
+                        .padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) palette.accent else palette.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun FloralApp(
     viewModel: PlayerViewModel = viewModel(),
@@ -167,9 +251,29 @@ fun FloralApp(
     val sleepTimer by viewModel.sleepTimer.collectAsStateWithLifecycle()
     val youtubeImport by viewModel.youtubeImport.collectAsStateWithLifecycle()
     val detectingSongs by viewModel.detectingSongs.collectAsStateWithLifecycle()
+    val playCounts by viewModel.playCounts.collectAsStateWithLifecycle()
+    val lastPlayed by viewModel.lastPlayed.collectAsStateWithLifecycle()
+    val aodBrightnessMode by viewModel.aodBrightnessMode.collectAsStateWithLifecycle()
+    val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val tutorialSeen by viewModel.tutorialSeen.collectAsStateWithLifecycle()
+    val language by viewModel.language.collectAsStateWithLifecycle()
+    val lyricsOffsetMs by viewModel.lyricsOffset.collectAsStateWithLifecycle()
+    val autoPauseAfterTrack by viewModel.autoPauseAfterTrack.collectAsStateWithLifecycle()
+
+    val scope = rememberCoroutineScope()
+    val updateRelease = UpdateManager.available
+    val updateStatus = UpdateManager.status
+    val homeUpdateNotice = UpdateManager.homeNotice
+    val lastCheckMessage = UpdateManager.lastCheckMessage
+
+    var activeTabName by rememberSaveable { mutableStateOf(AppTab.HOME.name) }
+    val activeTab = AppTab.valueOf(activeTabName)
+    var helpOpen by rememberSaveable { mutableStateOf(false) }
+    var youtubeDialogRequest by rememberSaveable { mutableStateOf(0) }
 
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     var showNameDialog by rememberSaveable { mutableStateOf(userName == null) }
+    var namePromptDone by rememberSaveable { mutableStateOf(userName != null) }
     var idle by rememberSaveable { mutableStateOf(false) }
     var artworkTarget by remember { mutableStateOf<Track?>(null) }
     var showSplash by remember { mutableStateOf(!isAppInitialized) }
@@ -179,7 +283,15 @@ fun FloralApp(
     val imeVisible = WindowInsets.isImeVisible
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
-    val updateStatus = UpdateManager.status
+    val currentVersion = remember { UpdateManager.currentVersion(context) }
+
+    // Show the tutorial once after the first name prompt is done, even when
+    // the user skips the name.
+    LaunchedEffect(tutorialSeen, namePromptDone) {
+        if (!tutorialSeen && namePromptDone) {
+            helpOpen = true
+        }
+    }
 
     // Hide the failed notice after a short time.
     LaunchedEffect(updateStatus) {
@@ -223,7 +335,7 @@ fun FloralApp(
             if (!nm.canUseFullScreenIntent()) {
                 android.widget.Toast.makeText(
                     context,
-                    "Allow \"Full screen alerts\" for Floral so the always-on player can open when the screen turns off.",
+                    Loc.t("Allow \"Full screen alerts\" for Floral so the always-on player can open when the screen turns off."),
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
                 runCatching {
@@ -298,6 +410,7 @@ fun FloralApp(
 
     LaunchedEffect(Unit) {
         viewModel.refreshLibrary()
+        Loc.refreshCountry(context)
     }
 
     // The splash stays until the first library scan has finished, so the app
@@ -359,17 +472,17 @@ fun FloralApp(
     BackHandler(enabled = nowPlayingOpen) {
         nowPlayingOpen = false
     }
+    BackHandler(enabled = !nowPlayingOpen && !idle && !helpOpen && activeTab != AppTab.HOME) {
+        activeTabName = AppTab.HOME.name
+    }
     BackHandler(enabled = idle) {
         idle = false
         idleClock.mark()
     }
 
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val libraryBottomPadding = if (currentTrack != null) {
-        navigationBottom + 94.dp
-    } else {
-        navigationBottom + 24.dp
-    }
+    val libraryBottomPadding = navigationBottom + 84.dp +
+        if (currentTrack != null) 96.dp else 0.dp
     val chromeAlpha by animateFloatAsState(
         targetValue = if (idle) 0f else 1f,
         animationSpec = tween(durationMillis = if (idle) 460 else 360),
@@ -390,6 +503,7 @@ fun FloralApp(
     // UI feel laggy on slower phones. Keep the content still instead.
     val contentScaleModifier = Modifier
 
+    CompositionLocalProvider(LocalFloralHaptics provides hapticsEnabled) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -443,39 +557,101 @@ fun FloralApp(
                     .fillMaxSize()
                     .statusBarsPadding(),
             ) {
-                LibraryScreen(
-                    library = library,
-                    favorites = favorites,
-                    playlists = playlists,
-                    currentTrack = currentTrack,
-                    isPlaying = isPlaying,
-                    userName = userName,
-                    bottomPadding = libraryBottomPadding,
-                    onRescan = { viewModel.refreshLibrary() },
-                    onDetectAllSongs = { viewModel.detectAllSongs() },
-                    detectingSongs = detectingSongs,
-                    onImportMusic = launchMusicImport,
-                    onImportYouTubePlaylist = viewModel::importYouTubePlaylist,
-                    youtubeImport = youtubeImport,
-                    onOpenYouTubeProgress = { youtubeDialogOpen = true },
-                    onPlay = viewModel::playTracks,
-                    onPlayNext = viewModel::playNext,
-                    onAddToQueue = viewModel::addToQueue,
-                    onToggleFavorite = viewModel::toggleFavorite,
-                    onSetArtwork = requestArtwork,
-                    onRecognize = viewModel::recognizeTrack,
-                    onCreatePlaylist = viewModel::createPlaylist,
-                    onCreatePlaylistWithTrack = viewModel::createPlaylistWithTrack,
-                    onRenamePlaylist = viewModel::renamePlaylist,
-                    onDeletePlaylist = viewModel::deletePlaylist,
-                    onAddToPlaylist = viewModel::addToPlaylist,
-                    onRemoveFromPlaylist = viewModel::removeFromPlaylist,
-                )
+                when (activeTab) {
+                    AppTab.HOME -> HomeScreen(
+                        library = library,
+                        userName = userName,
+                        currentTrack = currentTrack,
+                        playCounts = playCounts,
+                        lastPlayed = lastPlayed,
+                        favorites = favorites,
+                        showUpdateBanner = homeUpdateNotice,
+                        updateRelease = updateRelease,
+                        updateStatus = updateStatus,
+                        bottomPadding = libraryBottomPadding,
+                        onDismissUpdateNotice = { UpdateManager.dismissHomeNotice() },
+                        onStartUpdate = { UpdateManager.startUpdate(context) },
+                        onOpenSettings = { activeTabName = AppTab.SETTINGS.name },
+                        onImportMusic = launchMusicImport,
+                        onOpenYouTubeImport = {
+                            activeTabName = AppTab.LIBRARY.name
+                            youtubeDialogRequest++
+                        },
+                        onBrowseLibrary = { activeTabName = AppTab.LIBRARY.name },
+                        onPlay = viewModel::playTracks,
+                        onOpenNowPlaying = { nowPlayingOpen = true },
+                    )
+
+                    AppTab.LIBRARY -> LibraryScreen(
+                        library = library,
+                        favorites = favorites,
+                        playlists = playlists,
+                        playCounts = playCounts,
+                        lastPlayed = lastPlayed,
+                        currentTrack = currentTrack,
+                        isPlaying = isPlaying,
+                        userName = userName,
+                        bottomPadding = libraryBottomPadding,
+                        onRescan = { viewModel.refreshLibrary() },
+                        onDetectAllSongs = { viewModel.detectAllSongs() },
+                        detectingSongs = detectingSongs,
+                        onImportMusic = launchMusicImport,
+                        onImportYouTubePlaylist = viewModel::importYouTubePlaylist,
+                        youtubeImport = youtubeImport,
+                        onOpenYouTubeProgress = { youtubeDialogOpen = true },
+                        youtubeDialogRequest = youtubeDialogRequest,
+                        onPlay = viewModel::playTracks,
+                        onPlayNext = viewModel::playNext,
+                        onAddToQueue = viewModel::addToQueue,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onSetArtwork = requestArtwork,
+                        onRecognize = viewModel::recognizeTrack,
+                        onCreatePlaylist = viewModel::createPlaylist,
+                        onCreatePlaylistWithTrack = viewModel::createPlaylistWithTrack,
+                        onRenamePlaylist = viewModel::renamePlaylist,
+                        onDeletePlaylist = viewModel::deletePlaylist,
+                        onAddToPlaylist = viewModel::addToPlaylist,
+                        onRemoveFromPlaylist = viewModel::removeFromPlaylist,
+                    )
+
+                    AppTab.SETTINGS -> SettingsScreen(
+                        userName = userName,
+                        currentVersion = currentVersion,
+                        updateRelease = updateRelease,
+                        updateStatus = updateStatus,
+                        lastCheckMessage = lastCheckMessage,
+                        aodBrightnessMode = aodBrightnessMode,
+                        hapticsEnabled = hapticsEnabled,
+                        historyCount = lastPlayed.size,
+                        language = language,
+                        detectedCountry = Loc.detectedCountry,
+                        bottomPadding = libraryBottomPadding + 64.dp,
+                        onCheckUpdate = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { UpdateManager.checkForUpdate(context) }
+                            }
+                        },
+                        onStartUpdate = { UpdateManager.startUpdate(context) },
+                        onSetAodBrightnessMode = viewModel::setAodBrightnessMode,
+                        onSetHaptics = viewModel::setHapticsEnabled,
+                        onSetLanguage = viewModel::setLanguage,
+                        onSetName = { name ->
+                            if (name.isBlank()) Loc.t("Enter a name.") else {
+                                viewModel.setUserName(name)
+                                null
+                            }
+                        },
+                        onOpenHelp = { helpOpen = true },
+                        onClearHistory = viewModel::clearHistory,
+                    )
+                }
             }
 
             AnimatedVisibility(
-                visible = currentTrack != null && !nowPlayingOpen,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                visible = currentTrack != null && !nowPlayingOpen && !idle,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 64.dp),
                 enter = slideInVertically(animationSpec = tween(340)) { it } + fadeIn(tween(220)),
                 exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(tween(160)),
             ) {
@@ -483,6 +659,18 @@ fun FloralApp(
                     viewModel = viewModel,
                     track = currentTrack,
                     onOpen = { nowPlayingOpen = true },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = !nowPlayingOpen && !idle,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(200)),
+                exit = slideOutVertically(animationSpec = tween(200)) { it } + fadeOut(tween(140)),
+            ) {
+                FloralBottomBar(
+                    active = activeTab,
+                    onSelect = { activeTabName = it.name },
                 )
             }
 
@@ -502,6 +690,8 @@ fun FloralApp(
                     favorites = favorites,
                     sleepTimer = sleepTimer,
                     fetchingLyrics = fetchingLyrics,
+                    lyricsOffsetMs = lyricsOffsetMs,
+                    autoPauseAfterTrack = autoPauseAfterTrack,
                     onClose = { nowPlayingOpen = false },
                     onImportLrc = { lrcPicker.launch(arrayOf("*/*")) },
                     onSetArtwork = { currentTrack?.let(requestArtwork) },
@@ -547,7 +737,7 @@ fun FloralApp(
                     .padding(
                         start = 20.dp,
                         end = 20.dp,
-                        bottom = if (currentTrack != null && !nowPlayingOpen) 98.dp else 18.dp,
+                        bottom = if (currentTrack != null && !nowPlayingOpen) 172.dp else 84.dp,
                     ),
             ) { data ->
                 Surface(
@@ -581,6 +771,7 @@ fun FloralApp(
                 viewModel = viewModel,
                 track = currentTrack,
                 lyrics = lyrics,
+                lyricsOffsetMs = lyricsOffsetMs,
                 onExit = {
                     idle = false
                     idleClock.mark()
@@ -623,13 +814,13 @@ fun FloralApp(
             var nameInput by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { showNameDialog = false },
-                title = { Text("What should Floral call you?") },
+                title = { Text(Loc.t("What should Floral call you?")) },
                 text = {
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
                         singleLine = true,
-                        placeholder = { Text("Name or nickname") },
+                        placeholder = { Text(Loc.t("Name or nickname")) },
                     )
                 },
                 confirmButton = {
@@ -637,17 +828,32 @@ fun FloralApp(
                         onClick = {
                             if (viewModel.setUserName(nameInput)) {
                                 showNameDialog = false
+                                namePromptDone = true
                             }
                         },
-                    ) { Text("Save") }
+                    ) { Text(Loc.t("Save")) }
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { showNameDialog = false },
-                    ) { Text("Skip") }
+                        onClick = {
+                            showNameDialog = false
+                            namePromptDone = true
+                        },
+                    ) { Text(Loc.t("Skip")) }
                 },
             )
         }
+
+        if (helpOpen) {
+            HelpScreen(
+                onClose = {
+                    helpOpen = false
+                    if (!tutorialSeen) viewModel.markTutorialSeen()
+                },
+                closeLabel = if (tutorialSeen) Loc.t("Done") else Loc.t("Start using Floral"),
+            )
+        }
+    }
     }
 }
 
@@ -679,6 +885,8 @@ private fun NowPlayingHost(
     favorites: Set<String>,
     sleepTimer: SleepTimerState?,
     fetchingLyrics: Boolean,
+    lyricsOffsetMs: Long,
+    autoPauseAfterTrack: Boolean,
     onClose: () -> Unit,
     onImportLrc: () -> Unit,
     onSetArtwork: () -> Unit,
@@ -693,6 +901,14 @@ private fun NowPlayingHost(
         favorites = favorites,
         sleepTimer = sleepTimer,
         fetchingLyrics = fetchingLyrics,
+        lyricsOffsetMs = lyricsOffsetMs,
+        autoPauseAfterTrack = autoPauseAfterTrack,
+        onSetAutoPause = viewModel::setAutoPauseAfterTrack,
+        onAdjustLyricsOffset = viewModel::adjustLyricsOffset,
+        onResetLyricsOffset = viewModel::resetLyricsOffset,
+        onSaveMetadata = { title, artist, album ->
+            currentTrack?.let { viewModel.editTrackMetadata(it, title, artist, album) }
+        },
         onClose = onClose,
         onTogglePlay = viewModel::togglePlayPause,
         onSeek = viewModel::seekTo,
@@ -720,6 +936,7 @@ private fun AmbientHost(
     viewModel: PlayerViewModel,
     track: Track?,
     lyrics: LyricsUiState,
+    lyricsOffsetMs: Long,
     onExit: () -> Unit,
 ) {
     val playback by viewModel.playback.collectAsStateWithLifecycle()
@@ -728,6 +945,7 @@ private fun AmbientHost(
         positionFlow = viewModel.positionMs,
         track = track,
         lyrics = lyrics,
+        lyricsOffsetMs = lyricsOffsetMs,
         onExit = onExit,
         onTogglePlay = viewModel::togglePlayPause,
         onNext = viewModel::skipNext,
